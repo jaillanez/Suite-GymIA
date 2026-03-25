@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GymIA - Facturación</title>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=Barlow:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <script src="https://sdk.mercadopago.com/js/v2"></script>
+    <style>
+        :root {
+            --teal: #1a5f66;
+            --teal-light: #22787f;
+            --teal-dark: #0f3a3e;
+            --orange: #e68a00;
+            --orange-light: #f5a623;
+            --bg: #0d1f22;
+            --bg2: #112529;
+            --bg3: #162d31;
+            --card: #1a3238;
+            --card2: #1f3c43;
+            --text: #e8f4f5;
+            --text-muted: #7aabb0;
+            --border: rgba(26,95,102,0.35);
+            --success: #4ecdc4;
+            --danger: #ff6b6b;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'Barlow', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 40px 20px;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 40px;
+        }
+
+        .logo {
+            width: 80px;
+            margin-bottom: 16px;
+        }
+
+        .header h1 {
+            font-family: 'Barlow Condensed', sans-serif;
+            font-size: 36px;
+            font-weight: 800;
+            letter-spacing: 1px;
+        }
+
+        .header h1 span { color: var(--orange); }
+
+        .header p {
+            color: var(--text-muted);
+            margin-top: 8px;
+        }
+
+        .back-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--teal-light);
+            text-decoration: none;
+            font-size: 14px;
+            margin-bottom: 24px;
+            transition: color 0.2s;
+        }
+
+        .back-link:hover { color: var(--orange); }
+
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 24px;
+        }
+
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 24px;
+        }
+
+        .card.full-width { grid-column: 1 / -1; }
+
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+        }
+
+        .card-title {
+            font-family: 'Barlow Condensed', sans-serif;
+            font-size: 20px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border-radius: 10px;
+            font-family: 'Barlow', sans-serif;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            border: none;
+            transition: all 0.2s;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--teal), var(--orange));
+            color: #fff;
+        }
+
+        .btn-primary:hover { opacity: 0.88; transform: scale(1.02); }
+
+        .btn-outline {
+            background: transparent;
+            border: 1px solid var(--teal);
+            color: var(--text);
+        }
+
+        .btn-outline:hover { background: rgba(26,95,102,0.2); }
+
+        .plan-card {
+            background: linear-gradient(135deg, var(--teal-dark), var(--bg3));
+            border: 2px solid var(--teal);
+            border-radius: 16px;
+            padding: 28px;
+            text-align: center;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .plan-card::before {
+            content: '⭐';
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            font-size: 24px;
+        }
+
+        .plan-badge {
+            display: inline-block;
+            background: var(--orange);
+            color: #fff;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 4px 12px;
+            border-radius: 20px;
+            margin-bottom: 12px;
+            letter-spacing: 1px;
+        }
+
+        .plan-name {
+            font-family: 'Barlow Condensed', sans-serif;
+            font-size: 32px;
+            font-weight: 800;
+        }
+
+        .plan-price {
+            font-size: 48px;
+            font-weight: 800;
+            color: var(--orange-light);
+            margin: 16px 0;
+        }
+
+        .plan-price span {
+            font-size: 18px;
+            color: var(--text-muted);
+        }
+
+        .plan-features {
+            list-style: none;
+            text-align: left;
+            margin: 20px 0;
+        }
+
+        .plan-features li {
+            padding: 8px 0;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        .plan-features li::before { content: '✓'; color: var(--success); font-weight: 700; }
+
+        .invoice-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .invoice-table th,
+        .invoice-table td {
+            padding: 14px 12px;
+            text-align: left;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .invoice-table th {
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: var(--text-muted);
+        }
+
+        .invoice-table td { font-size: 14px; }
+
+        .invoice-table tr:hover { background: rgba(26,95,102,0.1); }
+
+        .status {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .status.paid {
+            background: rgba(78,205,196,0.15);
+            color: var(--success);
+        }
+
+        .status.pending {
+            background: rgba(230,138,0,0.15);
+            color: var(--orange-light);
+        }
+
+        .status.overdue {
+            background: rgba(255,107,107,0.15);
+            color: var(--danger);
+        }
+
+        .btn-download {
+            background: transparent;
+            border: none;
+            color: var(--teal-light);
+            cursor: pointer;
+            font-size: 18px;
+            transition: color 0.2s;
+        }
+
+        .btn-download:hover { color: var(--orange); }
+
+        .payment-methods {
+            display: flex;
+            gap: 16px;
+            margin-top: 16px;
+        }
+
+        .payment-method {
+            flex: 1;
+            background: var(--bg3);
+            border: 2px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .payment-method:hover,
+        .payment-method.selected {
+            border-color: var(--teal);
+            background: rgba(26,95,102,0.15);
+        }
+
+        .payment-method .icon {
+            font-size: 32px;
+            margin-bottom: 8px;
+        }
+
+        .payment-method .name {
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .mercadopago-logo {
+            height: 24px;
+            margin-top: 8px;
+        }
+
+        #cardForm {
+            margin-top: 20px;
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 16px;
+        }
+
+        .form-group {
+            text-align: left;
+        }
+
+        .form-group label {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            margin-bottom: 6px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .form-group input {
+            width: 100%;
+            padding: 12px 14px;
+            background: var(--bg3);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            color: var(--text);
+            font-family: 'Barlow', sans-serif;
+            font-size: 14px;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .form-group input:focus {
+            border-color: var(--teal);
+        }
+
+        .form-group input::placeholder { color: var(--text-muted); }
+
+        #payButton {
+            width: 100%;
+            padding: 14px;
+            margin-top: 8px;
+        }
+
+        .summary {
+            background: var(--bg3);
+            border-radius: 12px;
+            padding: 20px;
+            margin-top: 20px;
+        }
+
+        .summary-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 0;
+            font-size: 14px;
+        }
+
+        .summary-row.total {
+            border-top: 1px solid var(--border);
+            margin-top: 8px;
+            padding-top: 12px;
+            font-size: 18px;
+            font-weight: 700;
+        }
+
+        .summary-row.total span:last-child { color: var(--orange-light); }
+
+        .alert {
+            padding: 14px 18px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .alert-success {
+            background: rgba(78,205,196,0.15);
+            border: 1px solid rgba(78,205,196,0.3);
+            color: var(--success);
+        }
+
+        .alert-warning {
+            background: rgba(230,138,0,0.15);
+            border: 1px solid rgba(230,138,0,0.3);
+            color: var(--orange-light);
+        }
+
+        .alert-danger {
+            background: rgba(255,107,107,0.15);
+            border: 1px solid rgba(255,107,107,0.3);
+            color: var(--danger);
+        }
+
+        @media (max-width: 768px) {
+            .grid { grid-template-columns: 1fr; }
+            .form-row { grid-template-columns: 1fr; }
+            .payment-methods { flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <a href="../Gymia/Menu.html" class="back-link">← Volver al Dashboard</a>
+
+        <div class="header">
+            <img src="../Gymia/logo-gymia.png" alt="GymIA" class="logo">
+            <h1>Facturación <span>GymIA</span></h1>
+            <p>Gestiona tus pagos y suscripciones</p>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title">💳 Plan Actual</div>
+                </div>
+                <div class="plan-card">
+                    <div class="plan-badge">ACTIVO</div>
+                    <div class="plan-name">Plan Anual</div>
+                    <div class="plan-price">$12.000 <span>/ año</span></div>
+                    <ul class="plan-features">
+                        <li>Acceso ilimitado al gimnasio</li>
+                        <li>Todas las clases grupales</li>
+                        <li>Asistente GymIA con IA</li>
+                        <li>Seguimiento de progreso</li>
+                        <li>Soporte prioritario 24/7</li>
+                    </ul>
+                    <div style="margin-top: 16px; font-size: 12px; color: var(--text-muted);">
+                        Próximo vencimiento: 15 de Diciembre 2026
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title">📅 Renovación</div>
+                </div>
+                <div class="alert alert-success">
+                    ✓ Tu membresía está al día
+                </div>
+                <p style="font-size: 14px; color: var(--text-muted); margin-bottom: 16px;">
+                    Tu próximo cobro será automatizado vía Mercado Pago el 15/12/2026.
+                </p>
+                <button class="btn btn-outline" style="width: 100%; margin-bottom: 12px;" onclick="showRenewModal()">
+                    🔄 Renovar ahora con descuento
+                </button>
+                <button class="btn btn-outline" style="width: 100%;">
+                    ❌ Cancelar suscripción
+                </button>
+            </div>
+
+            <div class="card full-width">
+                <div class="card-header">
+                    <div class="card-title">📄 Historial de Facturas</div>
+                    <button class="btn btn-outline">Exportar CSV</button>
+                </div>
+                <table class="invoice-table">
+                    <thead>
+                        <tr>
+                            <th>Factura</th>
+                            <th>Fecha</th>
+                            <th>Descripción</th>
+                            <th>Monto</th>
+                            <th>Estado</th>
+                            <th>Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>#FAC-2026-001</td>
+                            <td>15/12/2025</td>
+                            <td>Renovación Plan Anual</td>
+                            <td>$12.000</td>
+                            <td><span class="status paid">Pagado</span></td>
+                            <td><button class="btn-download">⬇</button></td>
+                        </tr>
+                        <tr>
+                            <td>#FAC-2025-003</td>
+                            <td>15/12/2024</td>
+                            <td>Renovación Plan Anual</td>
+                            <td>$10.000</td>
+                            <td><span class="status paid">Pagado</span></td>
+                            <td><button class="btn-download">⬇</button></td>
+                        </tr>
+                        <tr>
+                            <td>#FAC-2024-002</td>
+                            <td>15/06/2024</td>
+                            <td>Upgrade a Plan Anual</td>
+                            <td>$5.500</td>
+                            <td><span class="status paid">Pagado</span></td>
+                            <td><button class="btn-download">⬇</button></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title">💰 Realizar Pago</div>
+                </div>
+                <div class="alert alert-warning">
+                    ⚠️ Selecciona método de pago para continuar
+                </div>
+                <div class="payment-methods">
+                    <div class="payment-method selected" onclick="selectPayment(this, 'card')">
+                        <div class="icon">💳</div>
+                        <div class="name">Tarjeta</div>
+                    </div>
+                    <div class="payment-method" onclick="selectPayment(this, 'pix')">
+                        <div class="icon">📱</div>
+                        <div class="name">PIX</div>
+                    </div>
+                    <div class="payment-method" onclick="selectPayment(this, 'mercadopago')">
+                        <div class="icon">🏦</div>
+                        <div class="name">Mercado Pago</div>
+                    </div>
+                </div>
+
+                <form id="cardForm">
+                    <div class="form-group">
+                        <label>Nombre en la tarjeta</label>
+                        <input type="text" placeholder="Juan Sebastián" id="cardholderName">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Número de tarjeta</label>
+                            <input type="text" placeholder="1234 5678 9012 3456" id="cardNumber">
+                        </div>
+                        <div class="form-group">
+                            <label>CVV</label>
+                            <input type="text" placeholder="123" id="cvv">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Fecha de expiración</label>
+                            <input type="text" placeholder="MM/AA" id="expirationDate">
+                        </div>
+                        <div class="form-group">
+                            <label>Documento (CPF/CNPJ)</label>
+                            <input type="text" placeholder="123.456.789-00" id="docNumber">
+                        </div>
+                    </div>
+
+                    <div class="summary">
+                        <div class="summary-row">
+                            <span>Plan Anual GymIA</span>
+                            <span>$12.000</span>
+                        </div>
+                        <div class="summary-row">
+                            <span>Descuento (prepago anual)</span>
+                            <span style="color: var(--success);">-$0</span>
+                        </div>
+                        <div class="summary-row total">
+                            <span>Total a pagar</span>
+                            <span>$12.000</span>
+                        </div>
+                    </div>
+
+                    <button type="button" id="payButton" class="btn btn-primary" onclick="processPayment()">
+                        Pagar con Mercado Pago →
+                    </button>
+                </form>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title">📋 Métodos de Pago Guardados</div>
+                </div>
+                <div class="payment-methods" style="flex-direction: column; gap: 12px;">
+                    <div style="display: flex; align-items: center; gap: 16px; background: var(--bg3); padding: 16px; border-radius: 12px; border: 1px solid var(--border);">
+                        <span style="font-size: 28px;">💳</span>
+                        <div style="flex: 1;">
+                            <div style="font-weight: 600;">•••• •••• •••• 1234</div>
+                            <div style="font-size: 12px; color: var(--text-muted);">Visa · Expira 12/27</div>
+                        </div>
+                        <span class="status paid">Principal</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 16px; background: var(--bg3); padding: 16px; border-radius: 12px; border: 1px solid var(--border);">
+                        <span style="font-size: 28px;">🏦</span>
+                        <div style="flex: 1;">
+                            <div style="font-weight: 600;">Mercado Pago</div>
+                            <div style="font-size: 12px; color: var(--text-muted);">saldo disponible</div>
+                        </div>
+                        <button class="btn btn-outline" style="padding: 6px 12px; font-size: 12px;">Usar</button>
+                    </div>
+                </div>
+                <button class="btn btn-outline" style="width: 100%; margin-top: 16px;">
+                    + Agregar nuevo método de pago
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let selectedPaymentMethod = 'card';
+
+        function selectPayment(element, method) {
+            document.querySelectorAll('.payment-method').forEach(el => el.classList.remove('selected'));
+            element.classList.add('selected');
+            selectedPaymentMethod = method;
+        }
+
+        function processPayment() {
+            const btn = document.getElementById('payButton');
+            btn.textContent = '⏳ Procesando pago...';
+            btn.disabled = true;
+
+            setTimeout(() => {
+                btn.textContent = '✓ Redirigiendo a Mercado Pago...';
+                
+                const mp = new MercadoPago('YOUR_PUBLIC_KEY', {
+                    locale: 'es-AR'
+                });
+
+                const cardData = {
+                    cardholderName: document.getElementById('cardholderName').value,
+                    identificationType: 'CPF',
+                    identificationNumber: document.getElementById('docNumber').value,
+                };
+
+                mp.createCardToken(cardData)
+                    .then(cardToken => {
+                        console.log('Card token:', cardToken);
+                        window.location.href = 'payment-success.html';
+                    })
+                    .catch(error => {
+                        alert('Error al procesar el pago. Verifica los datos de tu tarjeta.');
+                        btn.textContent = 'Pagar con Mercado Pago →';
+                        btn.disabled = false;
+                    });
+            }, 2000);
+        }
+
+        function showRenewModal() {
+            alert('🎉 ¡Próximamente! Redirigiendo a Mercado Pago para renovar tu membresía con descuento.');
+        }
+
+        document.getElementById('cardNumber').addEventListener('input', function(e) {
+            let value = e.target.value.replace(/\D/g, '');
+            value = value.replace(/(\d{4})(?=\d)/g, '$1 ');
+            e.target.value = value.substring(0, 19);
+        });
+
+        document.getElementById('cvv').addEventListener('input', function(e) {
+            e.target.value = e.target.value.replace(/\D/g, '').substring(0, 4);
+        });
+
+        document.getElementById('expirationDate').addEventListener('input', function(e) {
+            let value = e.target.value.replace(/\D/g, '');
+            if (value.length >= 2) {
+                value = value.substring(0, 2) + '/' + value.substring(2, 4);
+            }
+            e.target.value = value;
+        });
+    </script>
+</body>
+</html>

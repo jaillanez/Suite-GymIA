@@ -1,0 +1,90 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: gymia_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gymia
+      POSTGRES_USER: gymia_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-gymia_secure_password_2024}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - gymia_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gymia_user -d gymia"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./main_api
+      dockerfile: Dockerfile
+    container_name: gymia_api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://gymia_user:${DB_PASSWORD:-gymia_secure_password_2024}@db:5432/gymia
+      SECRET_KEY: ${SECRET_KEY:-your-super-secret-key-change-in-production}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-your-jwt-secret-key}
+      MP_ACCESS_TOKEN: ${MP_ACCESS_TOKEN}
+      MP_PUBLIC_KEY: ${MP_PUBLIC_KEY}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      DEBUG: "false"
+      FLASK_ENV: production
+    ports:
+      - "5001:5000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - gymia_network
+
+  api_facturacion:
+    build:
+      context: ./facturacion_api
+      dockerfile: Dockerfile
+    container_name: gymia_api_facturacion
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://gymia_user:${DB_PASSWORD:-gymia_secure_password_2024}@db:5432/gymia
+      SECRET_KEY: ${SECRET_KEY:-your-super-secret-key-change-in-production}
+      MP_ACCESS_TOKEN: ${MP_ACCESS_TOKEN}
+      MP_PUBLIC_KEY: ${MP_PUBLIC_KEY}
+      DEBUG: "false"
+      FLASK_ENV: production
+    ports:
+      - "5002:5000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - gymia_network
+
+  nginx:
+    image: nginx:alpine
+    container_name: gymia_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - ./html:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+      - api_facturacion
+    networks:
+      - gymia_network
+
+networks:
+  gymia_network:
+    driver: bridge
+
+volumes:
+  postgres_data:

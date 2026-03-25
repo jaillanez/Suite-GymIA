@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reservar Clases - GymIA</title>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=Barlow:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #1a5f66;
+            --secondary: #e68a00;
+            --bg: #f5f5f5;
+            --bg2: #ffffff;
+            --text: #333333;
+            --text-muted: #666666;
+            --border: rgba(0,0,0,0.1);
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Barlow', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+        .header { background: var(--primary); color: #fff; padding: 24px; text-align: center; }
+        .header h1 { font-family: 'Barlow Condensed', sans-serif; font-size: 32px; font-weight: 800; }
+        .header p { font-size: 14px; opacity: 0.9; margin-top: 8px; }
+        .container { max-width: 900px; margin: 0 auto; padding: 32px 20px; }
+        .day-card { background: var(--bg2); border-radius: 16px; margin-bottom: 16px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .day-header { background: var(--primary); color: #fff; padding: 14px 20px; font-family: 'Barlow Condensed', sans-serif; font-size: 18px; font-weight: 700; }
+        .class-item { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+        .class-item:last-child { border-bottom: none; }
+        .class-info { display: flex; align-items: center; gap: 16px; }
+        .class-time { font-family: 'Barlow Condensed', sans-serif; font-size: 20px; font-weight: 700; color: var(--primary); }
+        .class-details h4 { font-size: 15px; font-weight: 600; }
+        .class-details p { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+        .spots { font-size: 12px; color: var(--text-muted); }
+        .spots.available { color: var(--primary); font-weight: 600; }
+        .spots.low { color: #e74c3c; font-weight: 600; }
+        .btn-reserve { background: var(--secondary); color: #fff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px; transition: opacity 0.2s; }
+        .btn-reserve:hover { opacity: 0.9; }
+        .btn-reserve:disabled { background: #ccc; cursor: not-allowed; }
+        .modal { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; }
+        .modal.active { display: flex; }
+        .modal-content { background: var(--bg2); border-radius: 16px; padding: 32px; width: 90%; max-width: 450px; }
+        .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+        .modal-header h3 { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; font-weight: 700; }
+        .modal-close { background: none; border: none; font-size: 24px; cursor: pointer; color: var(--text-muted); }
+        .form-group { margin-bottom: 16px; }
+        .form-group label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text-muted); }
+        .form-group input { width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+        .btn-submit { width: 100%; padding: 14px; background: var(--secondary); color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; }
+        .success-message { display: none; text-align: center; padding: 32px; }
+        .success-message.show { display: block; }
+        .success-icon { font-size: 64px; margin-bottom: 16px; }
+        .success-message h3 { font-family: 'Barlow Condensed', sans-serif; font-size: 24px; color: var(--primary); margin-bottom: 8px; }
+        .footer { text-align: center; padding: 24px; color: var(--text-muted); font-size: 13px; }
+    </style>
+</head>
+<body>
+    <header class="header">
+        <h1 id="gym-name">GymIA</h1>
+        <p id="gym-contact">📍 Av. Libertador 1234, Buenos Aires | 📞 +54 11 1234-5678</p>
+    </header>
+
+    <div class="container">
+        <h2 style="font-family:'Barlow Condensed',sans-serif; font-size:24px; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
+        <div id="classes-container">
+            <p style="text-align:center; color:var(--text-muted); padding:40px;">Cargando clases...</p>
+        </div>
+    </div>
+
+    <div class="modal" id="booking-modal">
+        <div class="modal-content">
+            <div id="booking-form">
+                <div class="modal-header">
+                    <h3>Reservar Clase</h3>
+                    <button class="modal-close" onclick="closeModal()">×</button>
+                </div>
+                <div id="class-selected" style="background:var(--bg); padding:12px; border-radius:8px; margin-bottom:20px; text-align:center;">
+                    <strong id="modal-class-name">Spinning</strong>
+                    <div style="font-size:13px; color:var(--text-muted);" id="modal-class-info">Lunes 07:00 - Carlos García</div>
+                </div>
+                <form onsubmit="submitBooking(event)">
+                    <div class="form-group">
+                        <label>Nombre completo</label>
+                        <input type="text" id="client-name" required placeholder="Juan Pérez">
+                    </div>
+                    <div class="form-group">
+                        <label>Email</label>
+                        <input type="email" id="client-email" required placeholder="juan@email.com">
+                    </div>
+                    <div class="form-group">
+                        <label>Teléfono</label>
+                        <input type="tel" id="client-phone" placeholder="+54 11 1234-5678">
+                    </div>
+                    <button type="submit" class="btn-submit">Confirmar Reserva</button>
+                </form>
+            </div>
+            <div class="success-message" id="success-message">
+                <div class="success-icon">✅</div>
+                <h3>¡Reserva Confirmada!</h3>
+                <p id="success-details">Te esperamos en la clase</p>
+                <button class="btn-submit" onclick="closeModal()" style="margin-top:20px;">Reservar otra clase</button>
+            </div>
+        </div>
+    </div>
+
+    <footer class="footer">
+        <p>© 2026 <span id="footer-gym-name">GymIA</span> - Todos los derechos reservados</p>
+    </footer>
+
+    <script>
+        let selectedClass = null;
+        let classesData = null;
+
+        async function loadGymData() {
+            try {
+                const settings = await fetch('/api/gym/settings').then(r => r.json());
+                document.getElementById('gym-name').textContent = settings.gym_name || 'Mi Gimnasio';
+                document.getElementById('footer-gym-name').textContent = settings.gym_name || 'Mi Gimnasio';
+                document.getElementById('gym-contact').textContent = `${settings.address || ''} | ${settings.phone || ''}`;
+                
+                if (settings.primary_color) document.documentElement.style.setProperty('--primary', settings.primary_color);
+                if (settings.secondary_color) document.documentElement.style.setProperty('--secondary', settings.secondary_color);
+                
+                classesData = await fetch('/api/gym/classes').then(r => r.json());
+                renderClasses();
+            } catch (error) {
+                document.getElementById('classes-container').innerHTML = '<p style="text-align:center; color:red; padding:40px;">Error al cargar datos del gimnasio</p>';
+            }
+        }
+
+        function renderClasses() {
+            const container = document.getElementById('classes-container');
+            const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+            const today = new Date().getDay();
+            
+            let html = '';
+            classesData?.classes?.forEach(dayData => {
+                const dayName = days[dayData.day];
+                const isToday = dayData.day === today;
+                
+                html += `
+                    <div class="day-card">
+                        <div class="day-header" style="${isToday ? 'background:var(--secondary)' : ''}">
+                            ${dayName}${isToday ? ' (Hoy)' : ''}
+                        </div>
+                        ${dayData.classes.map(c => `
+                            <div class="class-item">
+                                <div class="class-info">
+                                    <div class="class-time">${c.time}</div>
+                                    <div class="class-details">
+                                        <h4>${c.type}</h4>
+                                        <p>${c.instructor} · ${c.duration} min</p>
+                                        <span class="spots ${c.available < 5 ? 'low' : 'available'}">${c.available} lugares disponibles de ${c.spots}</span>
+                                    </div>
+                                </div>
+                                <button class="btn-reserve" onclick="openModal('${c.type}', '${dayName}', '${c.time}', '${c.instructor}', ${c.available})" ${c.available === 0 ? 'disabled' : ''}>
+                                    ${c.available === 0 ? 'Completo' : 'Reservar'}
+                                </button>
+                            </div>
+                        `).join('')}
+                    </div>
+                `;
+            });
+            
+            container.innerHTML = html || '<p style="text-align:center; color:var(--text-muted); padding:40px;">No hay clases programadas</p>';
+        }
+
+        function openModal(type, day, time, instructor, available) {
+            selectedClass = { type, day, time, instructor, available };
+            document.getElementById('modal-class-name').textContent = type;
+            document.getElementById('modal-class-info').textContent = `${day} ${time} - ${instructor}`;
+            document.getElementById('booking-form').style.display = 'block';
+            document.getElementById('success-message').classList.remove('show');
+            document.getElementById('booking-modal').classList.add('active');
+            document.getElementById('client-name').value = '';
+            document.getElementById('client-email').value = '';
+            document.getElementById('client-phone').value = '';
+        }
+
+        function closeModal() {
+            document.getElementById('booking-modal').classList.remove('active');
+        }
+
+        async function submitBooking(e) {
+            e.preventDefault();
+            
+            const data = {
+                class_type: selectedClass.type,
+                day: selectedClass.day,
+                time: selectedClass.time,
+                client_name: document.getElementById('client-name').value,
+                client_email: document.getElementById('client-email').value,
+                client_phone: document.getElementById('client-phone').value
+            };
+            
+            try {
+                const result = await fetch('/api/gym/classes/book', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                }).then(r => r.json());
+                
+                if (result.success) {
+                    document.getElementById('booking-form').style.display = 'none';
+                    document.getElementById('success-details').textContent = result.message;
+                    document.getElementById('success-message').classList.add('show');
+                } else {
+                    alert(result.error || 'Error al realizar la reserva');
+                }
+            } catch (error) {
+                alert('Error de conexión');
+            }
+        }
+
+        loadGymData();
+    </script>
+</body>
+</html>

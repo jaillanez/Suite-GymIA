@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pago Exitoso - GymIA</title>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=Barlow:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --teal: #1a5f66;
+            --orange: #e68a00;
+            --bg: #0d1f22;
+            --card: #1a3238;
+            --success: #4ecdc4;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'Barlow', sans-serif;
+            background: var(--bg);
+            color: #e8f4f5;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .success-container {
+            text-align: center;
+            padding: 40px;
+        }
+
+        .success-icon {
+            font-size: 80px;
+            margin-bottom: 24px;
+            animation: bounce 1s ease infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+
+        h1 {
+            font-family: 'Barlow Condensed', sans-serif;
+            font-size: 42px;
+            font-weight: 800;
+            margin-bottom: 12px;
+        }
+
+        h1 span { color: var(--success); }
+
+        .subtitle {
+            font-size: 18px;
+            color: #7aabb0;
+            margin-bottom: 32px;
+        }
+
+        .receipt {
+            background: var(--card);
+            border-radius: 16px;
+            padding: 28px 40px;
+            max-width: 400px;
+            margin: 0 auto 32px;
+            border: 1px solid rgba(26,95,102,0.35);
+        }
+
+        .receipt-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 10px 0;
+            border-bottom: 1px solid rgba(26,95,102,0.35);
+            font-size: 15px;
+        }
+
+        .receipt-row:last-child {
+            border-bottom: none;
+            font-weight: 700;
+            font-size: 18px;
+            padding-top: 16px;
+        }
+
+        .receipt-row span:last-child { color: var(--success); }
+
+        .btn {
+            display: inline-block;
+            padding: 14px 32px;
+            background: linear-gradient(135deg, var(--teal), var(--orange));
+            color: #fff;
+            text-decoration: none;
+            border-radius: 30px;
+            font-family: 'Barlow', sans-serif;
+            font-size: 16px;
+            font-weight: 600;
+            transition: transform 0.2s, opacity 0.2s;
+        }
+
+        .btn:hover {
+            transform: scale(1.05);
+            opacity: 0.9;
+        }
+    </style>
+</head>
+<body>
+    <div class="success-container">
+        <div class="success-icon">✅</div>
+        <h1>¡Pago <span>Exitoso!</span></h1>
+        <p class="subtitle">Tu transacción fue procesada correctamente</p>
+
+        <div class="receipt">
+            <div class="receipt-row">
+                <span>Comprobante</span>
+                <span>#TXN-2026-001</span>
+            </div>
+            <div class="receipt-row">
+                <span>Fecha</span>
+                <span>24/03/2026</span>
+            </div>
+            <div class="receipt-row">
+                <span>Método</span>
+                <span>💳 •••• 1234</span>
+            </div>
+            <div class="receipt-row">
+                <span>Total</span>
+                <span>$12.000</span>
+            </div>
+        </div>
+
+        <a href="index.html" class="btn">← Volver a Facturación</a>
+    </div>
+</body>
+</html>

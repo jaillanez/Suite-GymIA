@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GymIA - Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=Barlow:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --teal: #1a5f66;
+            --teal-light: #22787f;
+            --teal-dark: #0f3a3e;
+            --orange: #e68a00;
+            --orange-light: #f5a623;
+            --bg: #e6e6e6;
+            --bg2: #ffffff;
+            --bg3: #d9d9d9;
+            --card: #ffffff;
+            --card2: #f2f2f2;
+            --text: #333333;
+            --text-muted: #666666;
+            --border: rgba(0,0,0,0.1);
+            --glow: 0 0 20px rgba(26,95,102,0.2);
+            --success: #4ecdc4;
+            --danger: #ff6b6b;
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Barlow', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; overflow-x: hidden; }
+        .sidebar { width: 260px; height: 100vh; background: #ffffff; border-right: 1px solid var(--border); display: flex; flex-direction: column; position: fixed; top: 0; left: 0; z-index: 100; transition: transform 0.3s; overflow: hidden; box-shadow: 2px 0 10px rgba(0,0,0,0.05); }
+        #menu-container { flex: 1; overflow-y: auto; padding-bottom: 16px; }
+        .sidebar-logo { padding: 24px 20px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; }
+        .sidebar-logo img { width: 48px; height: 48px; border-radius: 10px; object-fit: contain; }
+        .sidebar-logo .brand { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; font-weight: 800; letter-spacing: 1px; }
+        .sidebar-logo .brand span { color: var(--orange); }
+        .sidebar-logo .tagline { font-size: 10px; color: var(--text-muted); letter-spacing: 1.5px; text-transform: uppercase; }
+        .sidebar-user { padding: 18px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; }
+        .avatar { width: 42px; height: 42px; border-radius: 50%; background: linear-gradient(135deg, var(--teal), var(--orange)); display: flex; align-items: center; justify-content: center; font-family: 'Barlow Condensed', sans-serif; font-size: 18px; font-weight: 700; flex-shrink: 0; }
+        .user-info .name { font-weight: 600; font-size: 14px; }
+        .user-info .plan { font-size: 11px; color: var(--orange-light); font-weight: 500; }
+        .nav-section { padding: 14px 20px 4px; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: #999999; }
+        .nav-item { display: flex; align-items: center; gap: 12px; padding: 11px 20px; margin: 2px 8px; border-radius: 10px; cursor: pointer; transition: all 0.2s; font-size: 14px; font-weight: 500; color: #666666; text-decoration: none; position: relative; }
+        .nav-item:hover { background: rgba(26,95,102,0.1); color: var(--text); }
+        .nav-item.active { background: var(--teal); color: #fff; border-left: 4px solid var(--orange); }
+        .nav-item .icon { font-size: 18px; width: 22px; text-align: center; }
+        .badge { margin-left: auto; background: var(--orange); color: #fff; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 20px; }
+        .sidebar-footer { margin-top: auto; padding: 16px 20px; border-top: 1px solid var(--border); }
+        .btn-logout { width: 100%; padding: 10px; background: rgba(230,138,0,0.15); border: 1px solid rgba(230,138,0,0.3); color: var(--orange-light); border-radius: 10px; cursor: pointer; font-family: 'Barlow', sans-serif; font-size: 13px; font-weight: 600; transition: all 0.2s; }
+        .btn-logout:hover { background: rgba(230,138,0,0.25); }
+        .main { margin-left: 260px; flex: 1; min-height: 100vh; display: flex; flex-direction: column; }
+        .topbar { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 16px 32px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 50; }
+        .page-title { font-family: 'Barlow Condensed', sans-serif; font-size: 26px; font-weight: 800; letter-spacing: 1px; }
+        .page-title span { color: var(--orange); }
+        .topbar-right { display: flex; align-items: center; gap: 16px; }
+        .notif-btn { width: 38px; height: 38px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 18px; position: relative; transition: background 0.2s; }
+        .notif-btn:hover { background: var(--card2); }
+        .notif-dot { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; background: var(--orange); border-radius: 50%; border: 2px solid var(--bg2); }
+        .date-chip { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; font-size: 13px; color: var(--text-muted); }
+        .content { padding: 28px 32px; flex: 1; }
+        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+        .stat-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; position: relative; overflow: hidden; transition: transform 0.2s, box-shadow 0.2s; }
+        .stat-card:hover { transform: translateY(-3px); box-shadow: var(--glow); }
+        .stat-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, var(--teal), var(--orange)); }
+        .stat-icon { font-size: 28px; margin-bottom: 10px; }
+        .stat-value { font-family: 'Barlow Condensed', sans-serif; font-size: 32px; font-weight: 800; line-height: 1; }
+        .stat-label { font-size: 12px; color: var(--text-muted); margin-top: 4px; font-weight: 500; }
+        .stat-change { font-size: 11px; margin-top: 8px; font-weight: 600; }
+        .stat-change.up { color: var(--success); }
+        .main-grid { display: grid; grid-template-columns: 1fr 340px; gap: 20px; margin-bottom: 20px; }
+        .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+        .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+        .card-title { font-family: 'Barlow Condensed', sans-serif; font-size: 18px; font-weight: 700; letter-spacing: 0.5px; }
+        .btn-sm { background: rgba(26,95,102,0.3); border: 1px solid var(--teal); color: var(--text); padding: 6px 14px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; font-family: 'Barlow', sans-serif; transition: background 0.2s; }
+        .btn-sm:hover { background: rgba(26,95,102,0.5); }
+        .ejercicio-item { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+        .ejercicio-item:last-child { border-bottom: none; }
+        .ej-check { width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--teal); display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; font-size: 13px; transition: all 0.2s; }
+        .ej-check.done { background: var(--teal); border-color: var(--teal); }
+        .ej-info { flex: 1; }
+        .ej-name { font-size: 13px; font-weight: 600; }
+        .ej-detail { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+        .ej-sets { font-family: 'Barlow Condensed', sans-serif; font-size: 16px; font-weight: 700; color: var(--orange-light); }
+        .progress-item { margin-bottom: 16px; }
+        .progress-label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; font-weight: 500; }
+        .progress-label span:last-child { color: var(--text-muted); }
+        .progress-bar { height: 8px; background: var(--bg3); border-radius: 4px; overflow: hidden; }
+        .progress-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--teal), var(--orange)); transition: width 1s ease; }
+        .cuota-card { background: linear-gradient(135deg, var(--teal-dark), var(--bg3)); border: 1px solid var(--teal); border-radius: 14px; padding: 20px; margin-bottom: 16px; position: relative; overflow: hidden; }
+        .cuota-estado { font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--success); margin-bottom: 4px; }
+        .cuota-plan { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; font-weight: 800; }
+        .cuota-vence { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+        .turno-item { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+        .turno-item:last-child { border-bottom: none; padding-bottom: 0; }
+        .turno-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+        .turno-dot.spinning { background: var(--success); }
+        .turno-dot.crossfit { background: var(--orange); }
+        .turno-dot.personal { background: #a78bfa; }
+        .turno-info { flex: 1; }
+        .turno-name { font-size: 13px; font-weight: 600; }
+        .turno-time { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+        .turno-badge { font-size: 10px; padding: 3px 8px; border-radius: 6px; font-weight: 700; }
+        .turno-badge.confirmed { background: rgba(78,205,196,0.15); color: var(--success); border: 1px solid rgba(78,205,196,0.3); }
+        .chat-bubble { background: var(--bg3); border-radius: 12px 12px 12px 2px; padding: 12px 14px; font-size: 13px; margin-bottom: 10px; line-height: 1.5; border: 1px solid var(--border); }
+        .chat-bubble.user { background: rgba(26,95,102,0.3); border-radius: 12px 12px 2px 12px; text-align: right; border-color: rgba(26,95,102,0.5); }
+        .chat-input-row { display: flex; gap: 8px; margin-top: 14px; }
+        .chat-input { flex: 1; background: var(--bg3); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; color: var(--text); font-family: 'Barlow', sans-serif; font-size: 13px; outline: none; }
+        .chat-input::placeholder { color: var(--text-muted); }
+        .chat-send { background: linear-gradient(135deg, var(--teal), var(--orange)); border: none; border-radius: 10px; width: 40px; cursor: pointer; font-size: 18px; transition: opacity 0.2s; }
+        .chat-send:hover { opacity: 0.85; }
+        .bottom-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
+        .rank-item { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+        .rank-item:last-child { border-bottom: none; }
+        .rank-num { font-family: 'Barlow Condensed', sans-serif; font-size: 18px; font-weight: 800; width: 24px; text-align: center; color: var(--text-muted); }
+        .rank-num.gold { color: #ffd700; }
+        .rank-num.silver { color: #c0c0c0; }
+        .rank-num.bronze { color: #cd7f32; }
+        .rank-avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, var(--teal), var(--orange)); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+        .rank-name { flex: 1; font-size: 13px; font-weight: 500; }
+        .rank-pts { font-family: 'Barlow Condensed', sans-serif; font-size: 15px; font-weight: 700; color: var(--orange-light); }
+        .qr-placeholder { width: 120px; height: 120px; background: var(--bg3); border: 2px dashed var(--teal); border-radius: 12px; margin: 0 auto 12px; display: flex; align-items: center; justify-content: center; font-size: 48px; }
+        .qr-label { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+        .btn-checkin { margin-top: 14px; width: 100%; padding: 11px; background: linear-gradient(90deg, var(--teal), var(--orange)); border: none; border-radius: 10px; color: #fff; font-family: 'Barlow Condensed', sans-serif; font-size: 16px; font-weight: 700; letter-spacing: 1px; cursor: pointer; transition: opacity 0.2s; }
+        .btn-checkin:hover { opacity: 0.88; }
+        .placa-logo { position: fixed; bottom: 20px; right: 20px; width: 90px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,0.5); z-index: 999; transition: transform 0.2s; cursor: pointer; }
+        .placa-logo:hover { transform: scale(1.08); }
+        .page-section { display: none; padding: 28px 32px; }
+        .page-section.active { display: block; }
+        .loading { text-align: center; padding: 40px; color: var(--text-muted); }
+        @media (max-width: 1200px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } .main-grid { grid-template-columns: 1fr; } .bottom-grid { grid-template-columns: 1fr 1fr; } }
+        @media (max-width: 768px) { .sidebar { transform: translateX(-260px); } .main { margin-left: 0; } .stats-grid { grid-template-columns: 1fr 1fr; } .bottom-grid { grid-template-columns: 1fr; } .content { padding: 16px; } .topbar { padding: 14px 16px; } }
+    </style>
+</head>
+<body>
+
+<aside class="sidebar">
+    <div class="sidebar-logo">
+        <img src="logo-gymia.png" alt="GymIA">
+        <div>
+            <div class="brand">Gym<span>IA</span></div>
+            <div class="tagline">Entrenamiento Inteligente</div>
+        </div>
+    </div>
+    <div class="sidebar-user">
+        <div class="avatar" id="user-avatar">SR</div>
+        <div class="user-info">
+            <div class="name" id="user-name">Cargando...</div>
+            <div class="plan" id="user-plan">-</div>
+        </div>
+    </div>
+    <div id="menu-container">
+        <div class="nav-section">Principal</div>
+        <a class="nav-item active" onclick="showPage('dashboard')"><span class="icon">🏠</span> Dashboard</a>
+        <a class="nav-item" onclick="showPage('gymia')"><span class="icon">🤖</span> GymIA Chat <span class="badge">IA</span></a>
+    </div>
+    <div class="sidebar-footer">
+        <button class="btn-logout" onclick="logout()">🚪 Cerrar Sesión</button>
+    </div>
+</aside>
+
+<div class="main">
+    <header class="topbar">
+        <div class="page-title">Dashboard <span>GymIA</span></div>
+        <div class="topbar-right">
+            <div class="date-chip" id="current-date">📅 Cargando...</div>
+            <div class="notif-btn">🔔<div class="notif-dot"></div></div>
+        </div>
+    </header>
+
+    <div class="content" id="main-content">
+        <div class="loading">Cargando datos...</div>
+    </div>
+
+    <div id="section-gymia" class="page-section">
+        <div class="card" style="max-width:800px;">
+            <div class="card-header"><div class="card-title"><span class="icon">🤖</span> GymIA Chat</div></div>
+            <div id="chat-messages" style="background:var(--bg3); border-radius:12px; padding:20px; min-height:300px; display:flex; flex-direction:column; gap:12px;">
+                <div class="chat-bubble">👋 ¡Hola! Soy GymIA, tu asistente de entrenamiento. ¿En qué puedo ayudarte hoy?</div>
+            </div>
+            <div class="chat-input-row" style="margin-top:16px;">
+                <input class="chat-input" placeholder="Preguntale a GymIA..." id="gymia-input">
+                <button class="chat-send" onclick="sendToGymIA()">↗</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="section-rutinas" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">🏋️</span> Mis Rutinas</div></div>
+            <div id="rutinas-lista"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-progreso" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">📊</span> Mi Progreso</div></div>
+            <div id="progreso-content"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-turnos" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">📅</span> Turnos Reservados</div></div>
+            <div id="turnos-lista"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-facturacion" class="page-section">
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:24px;">
+            <div class="card">
+                <div class="card-header"><div class="card-title"><span class="icon">💳</span> Plan Actual</div></div>
+                <div id="facturacion-plan"><div class="loading">Cargando...</div></div>
+            </div>
+            <div class="card">
+                <div class="card-header"><div class="card-title"><span class="icon">📋</span> Métodos de Pago</div></div>
+                <div id="facturacion-metodos"><div class="loading">Cargando...</div></div>
+            </div>
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header"><div class="card-title"><span class="icon">📄</span> Historial de Facturas</div></div>
+                <div id="facturacion-facturas"><div class="loading">Cargando...</div></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="section-acceso" class="page-section">
+        <div class="card" style="text-align:center;">
+            <div class="card-header"><div class="card-title"><span class="icon">🧾</span> Control de Acceso</div></div>
+            <div class="qr-placeholder" style="width:200px; height:200px; margin:20px auto;">📱</div>
+            <p style="color:var(--text-muted); margin-bottom:16px;">Mostrá este código QR en la entrada</p>
+            <button class="btn-checkin" onclick="generarQR()">📲 Generar QR de Acceso</button>
+        </div>
+    </div>
+
+    <div id="section-perfil" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">⚙️</span> Perfil</div></div>
+            <div id="perfil-content"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-admin-users" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">👥</span> Gestión de Clientes</div></div>
+            <div id="admin-users"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-admin-invoices" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">📋</span> Todas las Facturas</div></div>
+            <div id="admin-invoices"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-admin-schedules" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">⚙️</span> Configuración de Horarios</div></div>
+            <div id="admin-schedules"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-admin-dashboard" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">📊</span> Panel de Administración</div></div>
+            <div id="admin-dashboard"><div class="loading">Cargando...</div></div>
+        </div>
+    </div>
+
+    <div id="section-admin-gym-config" class="page-section">
+        <div class="card">
+            <div class="card-header"><div class="card-title"><span class="icon">🏢</span> Configuración del Gimnasio</div></div>
+            <form id="gym-config-form" style="max-width:600px;">
+                <div style="display:grid; gap:16px;">
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Nombre del Gimnasio</label>
+                        <input type="text" id="gym-name" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Subdominio (ej: gymia)</label>
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <input type="text" id="gym-subdomain" style="flex:1; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
+                            <span style="color:var(--text-muted);">.tu-dominio.com</span>
+                        </div>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Dirección</label>
+                        <input type="text" id="gym-address" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+                        <div>
+                            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Teléfono</label>
+                            <input type="text" id="gym-phone" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Email</label>
+                            <input type="email" id="gym-email" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
+                        </div>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">URL del Logo</label>
+                        <input type="text" id="gym-logo" placeholder="https://ejemplo.com/logo.png" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
+                    </div>
+                </div>
+                <div id="gym-config-mensaje" style="margin-top:16px; font-size:14px; text-align:center; display:none;"></div>
+                <button type="submit" style="margin-top:20px; width:100%; padding:14px; background:linear-gradient(135deg, var(--teal), var(--orange)); border:none; border-radius:8px; color:#fff; font-size:15px; font-weight:600; cursor:pointer;">
+                    💾 Guardar Configuración
+                </button>
+            </form>
+            <div style="margin-top:32px; padding:20px; background:var(--bg3); border-radius:12px;">
+                <h4 style="margin-bottom:12px;">🌐 Página de Reservas Pública</h4>
+                <p style="color:var(--text-muted); font-size:13px; margin-bottom:12px;">Tu clientes pueden reservar clases desde esta URL:</p>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <code id="booking-url" style="flex:1; padding:10px; background:var(--card); border-radius:8px; font-size:13px; overflow:hidden; text-overflow:ellipsis;">Cargando...</code>
+                    <button onclick="copyBookingUrl()" style="padding:10px 16px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer; font-size:13px;">📋 Copiar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<img src="logo-placa.gif" alt="GymIA" class="placa-logo">
+
+<script>
+const API_URL = '/api';
+let authToken = localStorage.getItem('gymia_token');
+
+async function apiCall(endpoint, options = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+    const response = await fetch(`${API_URL}${endpoint}`, { ...options, headers: { ...headers, ...options.headers } });
+    if (response.status === 401) { localStorage.removeItem('gymia_token'); window.location.href = 'index.html'; return null; }
+    return response.json();
+}
+
+function formatDate(dateStr) {
+    const date = new Date(dateStr);
+    return date.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function logout() {
+    localStorage.removeItem('gymia_token');
+    window.location.href = 'index.html';
+}
+
+async function loadDashboard() {
+    const data = await apiCall('/dashboard');
+    if (!data) return;
+    
+    const html = `
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-icon">⏱</div>
+                <div class="stat-value">${data.today?.duration_minutes || 0}m</div>
+                <div class="stat-label">Tiempo hoy en gym</div>
+                <div class="stat-change up">↑ ${data.weekly?.workouts || 0} entrenamientos esta semana</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">🔥</div>
+                <div class="stat-value">${data.today?.calories_burned || 0}</div>
+                <div class="stat-label">Calorías hoy</div>
+                <div class="stat-change up">↑ ${data.monthly?.workouts || 0} este mes</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">💪</div>
+                <div class="stat-value">${data.monthly?.workouts || 0}</div>
+                <div class="stat-label">Rutinas completadas</div>
+                <div class="stat-change up">↑ Este mes</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">📈</div>
+                <div class="stat-value">${data.user?.plan || 'Sin plan'}</div>
+                <div class="stat-label">Plan actual</div>
+                <div class="stat-change up">${data.user?.plan_status === 'active' ? '✓ Activo' : '⏳ Inactivo'}</div>
+            </div>
+        </div>
+        <div class="main-grid">
+            <div style="display:flex; flex-direction:column; gap:20px;">
+                <div class="card">
+                    <div class="card-header"><div class="card-title"><span class="icon">🏋️</span> Rutinas</div><button class="btn-sm" onclick="showPage('rutinas')">Ver todas</button></div>
+                    <div id="dashboard-rutinas"><div class="loading">Cargando...</div></div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><div class="card-title"><span class="icon">📈</span> Progreso</div></div>
+                    <div class="progress-item"><div class="progress-label"><span>Entrenamientos</span><span>${data.weekly?.days_active || 0}/7 días</span></div><div class="progress-bar"><div class="progress-fill" style="width:${((data.weekly?.days_active || 0) / 7 * 100)}%"></div></div></div>
+                </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:20px;">
+                <div class="card">
+                    <div class="card-header"><div class="card-title"><span class="icon">📅</span> Próximos Turnos</div></div>
+                    <div id="dashboard-turnos"><div class="loading">Cargando...</div></div>
+                </div>
+            </div>
+        </div>
+    `;
+    document.getElementById('main-content').innerHTML = html;
+    
+    loadDashboardRutinas();
+    loadDashboardTurnos();
+}
+
+async function loadDashboardRutinas() {
+    const data = await apiCall('/routines');
+    const container = document.getElementById('dashboard-rutinas');
+    if (data?.routines?.length) {
+        container.innerHTML = data.routines.slice(0, 3).map(r => `
+            <div class="ejercicio-item">
+                <div class="ej-check" onclick="this.classList.toggle('done'); this.textContent = this.classList.contains('done') ? '✓' : ''"></div>
+                <div class="ej-info"><div class="ej-name">${r.name}</div><div class="ej-detail">${r.muscle_group || 'General'}</div></div>
+            </div>
+        `).join('');
+    } else {
+        container.innerHTML = '<p style="color:var(--text-muted);">No hay rutinas disponibles</p>';
+    }
+}
+
+async function loadDashboardTurnos() {
+    const data = await apiCall('/schedules');
+    const container = document.getElementById('dashboard-turnos');
+    if (data?.schedules?.length) {
+        container.innerHTML = data.schedules.slice(0, 3).map(s => `
+            <div class="turno-item">
+                <div class="turno-dot spinning"></div>
+                <div class="turno-info"><div class="turno-name">${s.class_type}</div><div class="turno-time">${new Date(s.date).toLocaleString('es-AR')}</div></div>
+                <span class="turno-badge confirmed">${s.status}</span>
+            </div>
+        `).join('');
+        document.getElementById('turnos-badge').textContent = data.schedules.length;
+    } else {
+        container.innerHTML = '<p style="color:var(--text-muted);">No hay turnos reservados</p>';
+    }
+}
+
+let currentUserRole = 'cliente';
+
+async function loadUserProfile() {
+    const user = await apiCall('/auth/me');
+    if (user) {
+        currentUserRole = user.role || 'cliente';
+        document.getElementById('user-name').textContent = user.name;
+        document.getElementById('user-avatar').textContent = user.avatar_initials || user.name.substring(0, 2).toUpperCase();
+        document.getElementById('user-plan').textContent = user.role === 'admin' ? '🛡️ Administrador' : (user.plan_status === 'active' ? '⭐ Plan Activo' : '⏳ Sin plan');
+        buildMenu(currentUserRole);
+    }
+}
+
+function buildMenu(role) {
+    const container = document.getElementById('menu-container');
+    let menuHTML = '<div class="nav-section">Principal</div>';
+    menuHTML += '<a class="nav-item active" onclick="showPage(\'dashboard\')"><span class="icon">🏠</span> Dashboard</a>';
+    menuHTML += '<a class="nav-item" onclick="showPage(\'gymia\')"><span class="icon">🤖</span> GymIA Chat <span class="badge">IA</span></a>';
+    
+    if (role === 'cliente') {
+        menuHTML += '<div class="nav-section">Entrenamiento</div>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'rutinas\')"><span class="icon">🏋️</span> Rutinas</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'progreso\')"><span class="icon">📊</span> Mi Progreso</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'turnos\')"><span class="icon">📅</span> Turnos <span class="badge" id="turnos-badge">0</span></a>';
+        menuHTML += '<div class="nav-section">Cuenta</div>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'facturacion\')"><span class="icon">💳</span> Facturación</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'acceso\')"><span class="icon">🧾</span> Control Acceso</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'perfil\')"><span class="icon">⚙️</span> Perfil</a>';
+    } else if (role === 'admin') {
+        menuHTML += '<div class="nav-section">Entrenamiento</div>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'rutinas\')"><span class="icon">🏋️</span> Rutinas</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'progreso\')"><span class="icon">📊</span> Mi Progreso</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'turnos\')"><span class="icon">📅</span> Turnos <span class="badge" id="turnos-badge">0</span></a>';
+        menuHTML += '<div class="nav-section">Cuenta</div>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'facturacion\')"><span class="icon">💳</span> Facturación</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'acceso\')"><span class="icon">🧾</span> Control Acceso</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'perfil\')"><span class="icon">⚙️</span> Perfil</a>';
+        menuHTML += '<div class="nav-section">Administración</div>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'admin-dashboard\')"><span class="icon">📊</span> Panel Admin</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'admin-users\')"><span class="icon">👥</span> Clientes</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'admin-invoices\')"><span class="icon">📋</span> Facturas</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'admin-schedules\')"><span class="icon">⚙️</span> Horarios</a>';
+        menuHTML += '<a class="nav-item" onclick="showPage(\'admin-gym-config\')"><span class="icon">🏢</span> Config. Gimnasio</a>';
+    }
+    
+    container.innerHTML = menuHTML;
+}
+
+function showPage(page) {
+    document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
+    event.currentTarget.classList.add('active');
+    document.getElementById('main-content').style.display = page === 'dashboard' ? 'block' : 'none';
+    document.querySelectorAll('.page-section').forEach(s => s.classList.remove('active'));
+    
+    if (page === 'dashboard') { loadDashboard(); return; }
+    if (page === 'facturacion') { loadFacturacion(); }
+    if (page === 'admin-dashboard') { loadAdminDashboard(); return; }
+    if (page === 'admin-users') { loadAdminUsers(); return; }
+    if (page === 'admin-invoices') { loadAdminInvoices(); return; }
+    if (page === 'admin-schedules') { loadAdminSchedules(); return; }
+    if (page === 'admin-gym-config') { 
+        const section = document.getElementById('section-admin-gym-config');
+        if (section) section.classList.add('active');
+        loadGymConfig(); 
+        return; 
+    }
+    
+    const section = document.getElementById(`section-${page}`);
+    if (section) section.classList.add('active');
+    
+    if (page === 'rutinas') loadRutinas();
+    if (page === 'turnos') loadTurnos();
+    if (page === 'progreso') loadProgreso();
+    if (page === 'perfil') loadPerfil();
+}
+
+async function loadRutinas() {
+    const data = await apiCall('/routines');
+    const container = document.getElementById('rutinas-lista');
+    if (data?.routines?.length) {
+        container.innerHTML = data.routines.map(r => `
+            <div style="padding:16px; background:var(--bg3); border-radius:12px; margin-bottom:12px; border:1px solid var(--border);">
+                <div style="font-weight:700; font-size:16px; margin-bottom:8px;">${r.name}</div>
+                <div style="color:var(--text-muted); font-size:13px;">${r.muscle_group || 'General'}</div>
+                ${r.exercises?.length ? `<div style="margin-top:12px; font-size:12px; color:var(--text-muted);">${r.exercises.length} ejercicios</div>` : ''}
+            </div>
+        `).join('');
+    } else {
+        container.innerHTML = '<p style="color:var(--text-muted);">No hay rutinas disponibles</p>';
+    }
+}
+
+async function loadTurnos() {
+    const data = await apiCall('/schedules');
+    const container = document.getElementById('turnos-lista');
+    if (data?.schedules?.length) {
+        container.innerHTML = data.schedules.map(s => `
+            <div class="turno-item">
+                <div class="turno-dot spinning"></div>
+                <div class="turno-info">
+                    <div class="turno-name">${s.class_type}</div>
+                    <div class="turno-time">${new Date(s.date).toLocaleString('es-AR')} · ${s.instructor || ''} · ${s.room || ''}</div>
+                </div>
+                <span class="turno-badge confirmed">${s.status}</span>
+            </div>
+        `).join('');
+    } else {
+        container.innerHTML = '<p style="color:var(--text-muted);">No hay turnos reservados</p>';
+    }
+}
+
+async function loadProgreso() {
+    const data = await apiCall('/progress');
+    const container = document.getElementById('progreso-content');
+    if (data?.progress?.length) {
+        container.innerHTML = data.progress.map(p => `
+            <div style="padding:12px; background:var(--bg3); border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between;">
+                <span>${formatDate(p.date)}</span>
+                <span style="color:var(--orange-light); font-weight:700;">${p.weight ? p.weight + ' kg' : '-'}</span>
+            </div>
+        `).join('');
+    } else {
+        container.innerHTML = '<p style="color:var(--text-muted);">No hay registro de progreso</p>';
+    }
+}
+
+async function loadPerfil() {
+    const user = await apiCall('/auth/me');
+    const container = document.getElementById('perfil-content');
+    if (user) {
+        container.innerHTML = `
+            <form id="perfilForm" style="max-width:500px;">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Nombre</label>
+                        <input type="text" id="perfil-nombre" value="${user.name || ''}" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Apellido</label>
+                        <input type="text" id="perfil-apellido" value="${user.last_name || ''}" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+                    </div>
+                </div>
+                <div style="margin-top:16px;">
+                    <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Email</label>
+                    <input type="email" id="perfil-email" value="${user.email || ''}" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;" readonly>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; margin-top:16px;">
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Peso (kg)</label>
+                        <input type="number" step="0.1" id="perfil-peso" value="${user.current_weight || ''}" placeholder="70.5" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Peso meta (kg)</label>
+                        <input type="number" step="0.1" id="perfil-peso-meta" value="${user.target_weight || ''}" placeholder="65" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Altura (m)</label>
+                        <input type="number" step="0.01" id="perfil-altura" value="${user.height || ''}" placeholder="1.75" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+                    </div>
+                </div>
+                <div id="perfil-mensaje" style="margin-top:16px; font-size:14px; text-align:center; display:none;"></div>
+                <div style="margin-top:20px; display:flex; gap:12px;">
+                    <button type="submit" style="flex:1; padding:14px; background:linear-gradient(135deg, var(--teal), var(--orange)); border:none; border-radius:8px; color:#fff; font-size:15px; font-weight:600; cursor:pointer;">
+                        💾 Guardar Cambios
+                    </button>
+                </div>
+            </form>
+            <div style="margin-top:24px; padding:16px; background:var(--bg3); border-radius:12px; max-width:500px;">
+                <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:600; margin-bottom:12px;">Información de cuenta</div>
+                <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Plan</span>
+                    <span style="font-weight:600;">${user.plan || 'No definido'}</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Estado</span>
+                    <span style="font-weight:600; color:${user.plan_status === 'active' ? 'var(--success)' : 'var(--danger)'};">${user.plan_status === 'active' ? '✓ Activo' : '⏳ Inactivo'}</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; padding:8px 0;">
+                    <span style="color:var(--text-muted);">Miembro desde</span>
+                    <span style="font-weight:600;">${user.membership_start ? formatDate(user.membership_start) : 'No definido'}</span>
+                </div>
+            </div>
+        `;
+        
+        document.getElementById('perfilForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await guardarPerfil();
+        });
+    }
+}
+
+async function guardarPerfil() {
+    const mensaje = document.getElementById('perfil-mensaje');
+    mensaje.style.display = 'block';
+    mensaje.textContent = '⏳ Guardando...';
+    mensaje.style.color = 'var(--text-muted)';
+    
+    const data = {
+        name: document.getElementById('perfil-nombre').value,
+        last_name: document.getElementById('perfil-apellido').value,
+        current_weight: parseFloat(document.getElementById('perfil-peso').value) || null,
+        target_weight: parseFloat(document.getElementById('perfil-peso-meta').value) || null,
+        height: parseFloat(document.getElementById('perfil-altura').value) || null
+    };
+    
+    const result = await apiCall('/profile', {
+        method: 'PUT',
+        body: JSON.stringify(data)
+    });
+    
+    if (result?.success) {
+        mensaje.textContent = '✓ Cambios guardados correctamente';
+        mensaje.style.color = 'var(--success)';
+        loadUserProfile();
+        setTimeout(() => { mensaje.style.display = 'none'; }, 3000);
+    } else {
+        mensaje.textContent = '✗ Error al guardar. Intenta de nuevo.';
+        mensaje.style.color = 'var(--danger)';
+    }
+}
+
+async function loadFacturacion() {
+    const user = await apiCall('/auth/me');
+    const invoices = await apiCall('/invoices');
+    const plans = await fetch('/api/plans').then(r => r.json());
+    
+    const planContainer = document.getElementById('facturacion-plan');
+    if (user) {
+        const statusColor = user.plan_status === 'active' ? 'var(--success)' : 'var(--danger)';
+        const statusText = user.plan_status === 'active' ? '✓ Activo' : '⏳ Inactivo';
+        planContainer.innerHTML = `
+            <div style="background:linear-gradient(135deg, var(--teal-dark), var(--bg3)); border:1px solid var(--teal); border-radius:12px; padding:20px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                    <span style="color:${statusColor}; font-size:12px; font-weight:700; letter-spacing:1px;">${statusText}</span>
+                    <span style="font-size:20px;">💳</span>
+                </div>
+                <div style="font-family:'Barlow Condensed',sans-serif; font-size:24px; font-weight:800; text-transform:uppercase;">${user.plan || 'Sin plan'}</div>
+                <div style="color:var(--text-muted); font-size:13px; margin-top:8px;">
+                    Vence: ${user.plan_end_date ? formatDate(user.plan_end_date) : 'No definido'}
+                </div>
+            </div>
+            <div style="margin-top:16px;">
+                <button style="width:100%; padding:10px; background:linear-gradient(135deg, var(--teal), var(--orange)); border:none; border-radius:8px; color:#fff; font-weight:600; cursor:pointer;">
+                    Renovar Membresía →
+                </button>
+            </div>
+        `;
+    }
+    
+    const metodosContainer = document.getElementById('facturacion-metodos');
+    metodosContainer.innerHTML = `
+        <div style="padding:16px; background:var(--bg3); border-radius:12px; display:flex; align-items:center; gap:12px; margin-bottom:12px;">
+            <span style="font-size:28px;">💳</span>
+            <div style="flex:1;">
+                <div style="font-weight:600;">•••• •••• •••• 4242</div>
+                <div style="font-size:12px; color:var(--text-muted);">Visa · Expira 12/27</div>
+            </div>
+            <span style="background:rgba(78,205,196,0.15); color:var(--success); padding:4px 10px; border-radius:20px; font-size:11px; font-weight:700;">Principal</span>
+        </div>
+        <div style="padding:16px; background:var(--bg3); border-radius:12px; display:flex; align-items:center; gap:12px;">
+            <span style="font-size:28px;">🏦</span>
+            <div style="flex:1;">
+                <div style="font-weight:600;">Mercado Pago</div>
+                <div style="font-size:12px; color:var(--text-muted);">Saldo disponible</div>
+            </div>
+        </div>
+        <button style="width:100%; margin-top:12px; padding:10px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">
+            + Agregar método de pago
+        </button>
+    `;
+    
+    const facturasContainer = document.getElementById('facturacion-facturas');
+    if (invoices?.invoices?.length) {
+        facturasContainer.innerHTML = `
+            <table style="width:100%; border-collapse:collapse;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border);">
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Factura</th>
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Fecha</th>
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Descripción</th>
+                        <th style="text-align:right; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Monto</th>
+                        <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${invoices.invoices.map(inv => `
+                        <tr style="border-bottom:1px solid var(--border);">
+                            <td style="padding:12px 8px; font-size:13px;">${inv.invoice_number || '#' + inv.id}</td>
+                            <td style="padding:12px 8px; font-size:13px;">${formatDate(inv.date)}</td>
+                            <td style="padding:12px 8px; font-size:13px;">${inv.description || '-'}</td>
+                            <td style="padding:12px 8px; font-size:13px; text-align:right; color:var(--orange-light); font-weight:600;">$${(inv.amount || 0).toLocaleString()}</td>
+                            <td style="padding:12px 8px; text-align:center;">
+                                <span style="background:${inv.status === 'paid' ? 'rgba(78,205,196,0.15)' : 'rgba(230,138,0,0.15)'}; color:${inv.status === 'paid' ? 'var(--success)' : 'var(--orange-light)'}; padding:4px 10px; border-radius:20px; font-size:11px; font-weight:700;">
+                                    ${inv.status === 'paid' ? 'Pagado' : 'Pendiente'}
+                                </span>
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        `;
+    } else {
+        facturasContainer.innerHTML = '<p style="color:var(--text-muted);">No hay facturas registradas</p>';
+    }
+}
+
+async function generarQR() {
+    const data = await apiCall('/access/qr');
+    if (data) alert(`QR generado:\n${data.qr_data}`);
+}
+
+async function sendToGymIA() {
+    const input = document.getElementById('gymia-input');
+    const msg = input.value.trim();
+    if (!msg) return;
+    
+    const container = document.getElementById('chat-messages');
+    container.innerHTML += `<div class="chat-bubble user">${msg}</div>`;
+    const loadingBubble = document.createElement('div');
+    loadingBubble.className = 'chat-bubble';
+    loadingBubble.textContent = '⏳ Procesando consulta...';
+    container.appendChild(loadingBubble);
+    input.value = '';
+    
+    try {
+        const response = await fetch(`${API_URL}/gymia/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: msg })
+        });
+        
+        const data = await response.json();
+        loadingBubble.textContent = data.response || 'No pude generar una respuesta.';
+        
+        if (data.error === 'missing_api_key') {
+            loadingBubble.textContent = '⚠️ GymIA no está configurado. Contacta al administrador.';
+        }
+    } catch (error) {
+        loadingBubble.textContent = '❌ Error de conexión. Intenta de nuevo.';
+    }
+}
+
+async function loadAdminDashboard() {
+    const data = await apiCall('/admin/dashboard');
+    const container = document.getElementById('admin-dashboard');
+    if (data?.stats) {
+        container.innerHTML = `
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="stat-icon">👥</div>
+                    <div class="stat-value">${data.stats.total_users}</div>
+                    <div class="stat-label">Total Clientes</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon">✓</div>
+                    <div class="stat-value">${data.stats.active_users}</div>
+                    <div class="stat-label">Membresías Activas</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon">📋</div>
+                    <div class="stat-value">${data.stats.total_invoices}</div>
+                    <div class="stat-label">Total Facturas</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon">💰</div>
+                    <div class="stat-value">$${(data.stats.total_revenue || 0).toLocaleString()}</div>
+                    <div class="stat-label">Ingresos Totales</div>
+                </div>
+            </div>
+            <div style="margin-top:24px;">
+                <h3 style="font-size:16px; margin-bottom:16px;">Últimos clientes registrados</h3>
+                ${data.recent_users.map(u => `
+                    <div style="display:flex; justify-content:space-between; padding:12px; background:var(--bg3); border-radius:8px; margin-bottom:8px;">
+                        <div>
+                            <div style="font-weight:600;">${u.name}</div>
+                            <div style="font-size:12px; color:var(--text-muted);">${u.email}</div>
+                        </div>
+                        <span style="padding:4px 10px; background:${u.plan_status === 'active' ? 'rgba(78,205,196,0.15)' : 'rgba(230,138,0,0.15)'}; color:${u.plan_status === 'active' ? 'var(--success)' : 'var(--orange)'}; border-radius:20px; font-size:11px; font-weight:700;">
+                            ${u.plan || 'Sin plan'}
+                        </span>
+                    </div>
+                `).join('')}
+            </div>
+        `;
+    } else {
+        container.innerHTML = '<p style="color:var(--danger);">Error al cargar datos de administración</p>';
+    }
+}
+
+async function loadAdminUsers() {
+    const data = await apiCall('/admin/users');
+    const container = document.getElementById('admin-users');
+    if (data?.users) {
+        container.innerHTML = `
+            <table style="width:100%; border-collapse:collapse;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border);">
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Nombre</th>
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Email</th>
+                        <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Plan</th>
+                        <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
+                        <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Rol</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${data.users.map(u => `
+                        <tr style="border-bottom:1px solid var(--border);">
+                            <td style="padding:12px 8px; font-size:13px;">${u.name} ${u.last_name || ''}</td>
+                            <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${u.email}</td>
+                            <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${u.plan || 'Sin plan'}</span></td>
+                            <td style="padding:12px 8px; text-align:center;">
+                                <span style="padding:4px 10px; background:${u.plan_status === 'active' ? 'rgba(78,205,196,0.15)' : 'rgba(255,107,107,0.15)'}; color:${u.plan_status === 'active' ? 'var(--success)' : 'var(--danger)'}; border-radius:20px; font-size:11px; font-weight:700;">
+                                    ${u.plan_status === 'active' ? 'Activo' : 'Inactivo'}
+                                </span>
+                            </td>
+                            <td style="padding:12px 8px; text-align:center;">
+                                <span style="padding:4px 10px; background:${u.role === 'admin' ? 'rgba(230,138,0,0.15)' : 'rgba(26,95,102,0.15)'}; color:${u.role === 'admin' ? 'var(--orange)' : 'var(--teal)'}; border-radius:20px; font-size:11px; font-weight:700;">
+                                    ${u.role === 'admin' ? 'Admin' : 'Cliente'}
+                                </span>
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        `;
+    } else {
+        container.innerHTML = '<p style="color:var(--danger);">Error al cargar usuarios</p>';
+    }
+}
+
+async function loadAdminInvoices() {
+    const data = await apiCall('/admin/invoices');
+    const container = document.getElementById('admin-invoices');
+    if (data?.invoices) {
+        container.innerHTML = `
+            <table style="width:100%; border-collapse:collapse;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border);">
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Factura</th>
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Fecha</th>
+                        <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Descripción</th>
+                        <th style="text-align:right; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Monto</th>
+                        <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${data.invoices.map(inv => `
+                        <tr style="border-bottom:1px solid var(--border);">
+                            <td style="padding:12px 8px; font-size:13px;">${inv.invoice_number || '#' + inv.id}</td>
+                            <td style="padding:12px 8px; font-size:13px;">${inv.date ? formatDate(inv.date) : '-'}</td>
+                            <td style="padding:12px 8px; font-size:13px;">${inv.description || '-'}</td>
+                            <td style="padding:12px 8px; font-size:13px; text-align:right; color:var(--orange-light); font-weight:600;">$${(inv.amount || 0).toLocaleString()}</td>
+                            <td style="padding:12px 8px; text-align:center;">
+                                <span style="padding:4px 10px; background:${inv.status === 'paid' ? 'rgba(78,205,196,0.15)' : 'rgba(230,138,0,0.15)'}; color:${inv.status === 'paid' ? 'var(--success)' : 'var(--orange)'}; border-radius:20px; font-size:11px; font-weight:700;">
+                                    ${inv.status === 'paid' ? 'Pagado' : 'Pendiente'}
+                                </span>
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        `;
+    } else {
+        container.innerHTML = '<p style="color:var(--danger);">Error al cargar facturas</p>';
+    }
+}
+
+async function loadAdminSchedules() {
+    const data = await apiCall('/admin/schedules-config');
+    const container = document.getElementById('admin-schedules');
+    if (data?.schedule) {
+        container.innerHTML = data.schedule.map(day => `
+            <div style="margin-bottom:16px;">
+                <div style="font-weight:700; font-size:14px; padding:8px 12px; background:var(--teal-dark); border-radius:8px 8px 0 0;">${day.name}</div>
+                <div style="border:1px solid var(--border); border-top:none; border-radius:0 0 8px 8px;">
+                    ${day.classes.length ? day.classes.map(c => `
+                        <div style="display:flex; justify-content:space-between; padding:12px; border-bottom:1px solid var(--border);">
+                            <div>
+                                <span style="font-weight:600;">${c.time}</span>
+                                <span style="margin-left:12px; color:var(--text-muted);">${c.type}</span>
+                            </div>
+                            <div style="color:var(--text-muted);">${c.room} - ${c.instructor}</div>
+                        </div>
+                    `).join('') : '<div style="padding:12px; color:var(--text-muted);">Sin clases programadas</div>'}
+                </div>
+            </div>
+        `).join('');
+    } else {
+        container.innerHTML = '<p style="color:var(--danger);">Error al cargar horarios</p>';
+    }
+}
+
+let gymConfigInitialized = false;
+
+async function loadGymConfig() {
+    const data = await fetch('/api/gym/settings').then(r => r.json());
+    document.getElementById('gym-name').value = data.gym_name || '';
+    document.getElementById('gym-subdomain').value = data.gym_subdomain || '';
+    document.getElementById('gym-address').value = data.address || '';
+    document.getElementById('gym-phone').value = data.phone || '';
+    document.getElementById('gym-email').value = data.email || '';
+    document.getElementById('gym-logo').value = data.logo_url || '';
+    document.getElementById('booking-url').textContent = `${window.location.origin}/${data.gym_subdomain || 'gym'}`;
+    
+    if (!gymConfigInitialized) {
+        gymConfigInitialized = true;
+        document.getElementById('gym-config-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const mensaje = document.getElementById('gym-config-mensaje');
+            mensaje.style.display = 'block';
+            mensaje.textContent = '⏳ Guardando...';
+            mensaje.style.color = 'var(--text-muted)';
+            
+            const result = await apiCall('/gym/settings', {
+                method: 'PUT',
+                body: JSON.stringify({
+                    gym_name: document.getElementById('gym-name').value,
+                    gym_subdomain: document.getElementById('gym-subdomain').value,
+                    address: document.getElementById('gym-address').value,
+                    phone: document.getElementById('gym-phone').value,
+                    email: document.getElementById('gym-email').value,
+                    logo_url: document.getElementById('gym-logo').value
+                })
+            });
+            
+            if (result?.success) {
+                mensaje.textContent = '✓ Configuración guardada correctamente';
+                mensaje.style.color = 'var(--success)';
+                document.getElementById('booking-url').textContent = `${window.location.origin}/${document.getElementById('gym-subdomain').value}`;
+                setTimeout(() => { mensaje.style.display = 'none'; }, 3000);
+            } else {
+                mensaje.textContent = '✗ Error al guardar. Intenta de nuevo.';
+                mensaje.style.color = 'var(--danger)';
+            }
+        });
+    }
+}
+
+function copyBookingUrl() {
+    const url = document.getElementById('booking-url').textContent;
+    navigator.clipboard.writeText(url);
+    alert('URL copiada al portapapeles:\n' + url);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    if (!authToken) { window.location.href = 'index.html'; return; }
+    loadUserProfile();
+    loadDashboard();
+    const today = new Date();
+    document.getElementById('current-date').textContent = '📅 ' + today.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GymIA - Login</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        .error-msg { color: #ff6b6b; font-size: 13px; margin-top: 8px; text-align: center; display: none; }
+        .success-msg { color: #4ecdc4; font-size: 13px; margin-top: 8px; text-align: center; display: none; }
+        .loading { opacity: 0.6; pointer-events: none; }
+    </style>
+</head>
+<body>
+    <div class="login-container">
+        <div class="login-box">
+            <div class="logo-section">
+                <img src="logo-gymia.png" alt="GymIA Logo" class="logo">
+            </div>
+            <form id="loginForm">
+                <div class="input-group">
+                    <label for="usuario">Usuario (Email)</label>
+                    <input type="email" id="usuario" placeholder="tu@email.com" required>
+                </div>
+                <div class="input-group">
+                    <label for="password">Contraseña</label>
+                    <input type="password" id="password" placeholder="Tu contraseña" required>
+                </div>
+                <div id="errorMsg" class="error-msg"></div>
+                <div id="successMsg" class="success-msg"></div>
+                <button type="submit" class="btn-ingresar" id="loginBtn">
+                    <span>INGRESAR</span>
+                    <span class="arrow">→</span>
+                </button>
+            </form>
+            <div class="footer-links">
+                <a href="#">¿Olvidaste tu contraseña?</a>
+                <a href="#" onclick="showRegister(); return false;">Crear cuenta nueva</a>
+            </div>
+        </div>
+    </div>
+    <img src="logo-placa.png" alt="GymIA" class="placa-logo">
+
+    <script>
+        const API_URL = '/api';
+        
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('loginBtn');
+            const errorMsg = document.getElementById('errorMsg');
+            const successMsg = document.getElementById('successMsg');
+            
+            errorMsg.style.display = 'none';
+            successMsg.style.display = 'none';
+            btn.classList.add('loading');
+            btn.innerHTML = '<span>INGRESANDO...</span>';
+            
+            const email = document.getElementById('usuario').value;
+            const password = document.getElementById('password').value;
+            
+            try {
+                const response = await fetch(`${API_URL}/auth/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+                
+                const data = await response.json();
+                
+                if (response.ok && data.success) {
+                    localStorage.setItem('gymia_token', data.token);
+                    successMsg.textContent = '✓ Login exitoso';
+                    successMsg.style.display = 'block';
+                    setTimeout(() => { window.location.href = 'Menu.html'; }, 500);
+                } else {
+                    errorMsg.textContent = data.error || 'Credenciales inválidas';
+                    errorMsg.style.display = 'block';
+                    btn.classList.remove('loading');
+                    btn.innerHTML = '<span>INGRESAR</span><span class="arrow">→</span>';
+                }
+            } catch (error) {
+                errorMsg.textContent = 'Error de conexión. Verifica que el servidor esté corriendo.';
+                errorMsg.style.display = 'block';
+                btn.classList.remove('loading');
+                btn.innerHTML = '<span>INGRESAR</span><span class="arrow">→</span>';
+            }
+        });
+        
+        function showRegister() {
+            const form = document.getElementById('loginForm');
+            form.innerHTML = `
+                <div class="input-group">
+                    <label for="nombre">Nombre</label>
+                    <input type="text" id="nombre" placeholder="Tu nombre" required>
+                </div>
+                <div class="input-group">
+                    <label for="email">Email</label>
+                    <input type="email" id="email" placeholder="tu@email.com" required>
+                </div>
+                <div class="input-group">
+                    <label for="pass">Contraseña</label>
+                    <input type="password" id="pass" placeholder="Mínimo 6 caracteres" required>
+                </div>
+                <div id="errorMsg" class="error-msg"></div>
+                <div id="successMsg" class="success-msg"></div>
+                <button type="button" class="btn-ingresar" onclick="register()">
+                    <span>CREAR CUENTA</span>
+                    <span class="arrow">→</span>
+                </button>
+                <div class="footer-links">
+                    <a href="#" onclick="location.reload()">Volver al login</a>
+                </div>
+            `;
+        }
+        
+        async function register() {
+            const nombre = document.getElementById('nombre').value;
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('pass').value;
+            const errorMsg = document.getElementById('errorMsg');
+            const successMsg = document.getElementById('successMsg');
+            
+            if (password.length < 6) {
+                errorMsg.textContent = 'La contraseña debe tener al menos 6 caracteres';
+                errorMsg.style.display = 'block';
+                return;
+            }
+            
+            try {
+                const response = await fetch(`${API_URL}/auth/register`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: nombre, email, password })
+                });
+                
+                const data = await response.json();
+                
+                if (response.ok && data.success) {
+                    localStorage.setItem('gymia_token', data.token);
+                    successMsg.textContent = '✓ Cuenta creada. Redirigiendo...';
+                    successMsg.style.display = 'block';
+                    setTimeout(() => { window.location.href = 'Menu.html'; }, 1000);
+                } else {
+                    errorMsg.textContent = data.error || 'Error al crear cuenta';
+                    errorMsg.style.display = 'block';
+                }
+            } catch (error) {
+                errorMsg.textContent = 'Error de conexión';
+                errorMsg.style.display = 'block';
+            }
+        }
+    </script>
+</body>
+</html>

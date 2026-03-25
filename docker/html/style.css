@@ -1,0 +1,151 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: 'Roboto', sans-serif;
+}
+
+body {
+    background: linear-gradient(rgba(0,0,0,0.35), rgba(0,0,0,0.35)), url('fondo-gym.jpg');
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed;
+    height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.login-container {
+    width: 100%;
+    max-width: 440px;
+    padding: 20px;
+}
+
+.login-box {
+    background: rgba(255, 255, 255, 0.92);
+    padding: 40px 44px;
+    border-radius: 18px;
+    text-align: center;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(6px);
+}
+
+/* ══════════════════════════════════════
+   LOGO PRINCIPAL (dentro del formulario)
+   Archivo: logo-gymia.png
+   ══════════════════════════════════════ */
+.logo-section {
+    margin-bottom: 28px;
+}
+
+.logo {
+    width: 100%;
+    max-width: 250px;   /* ← cambia este valor para agrandar/achicar el logo del form */
+    height: auto;
+    display: block;
+    margin: 0 auto;
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.12));
+}
+
+/* ══════════════════════════════════════
+   PLACA INFERIOR DERECHA
+   Archivo: logo-placa.png
+   ══════════════════════════════════════ */
+.placa-logo {
+    position: fixed;
+    bottom: 20px;       /* ← distancia desde abajo */
+    right: 20px;        /* ← distancia desde la derecha */
+    width: 110px;       /* ← cambia este valor para agrandar/achicar la placa */
+    height: auto;
+    border-radius: 14px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+    transition: transform 0.2s, box-shadow 0.2s;
+    cursor: pointer;
+    z-index: 999;
+}
+
+.placa-logo:hover {
+    transform: scale(1.08);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* ── INPUTS ── */
+.input-group {
+    text-align: left;
+    margin-bottom: 18px;
+}
+
+.input-group label {
+    display: block;
+    margin-bottom: 6px;
+    color: #222;
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+}
+
+.input-group input {
+    width: 100%;
+    padding: 13px 14px;
+    border: 1.5px solid #ddd;
+    border-radius: 10px;
+    background: #f5f5f5;
+    font-size: 15px;
+    outline: none;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.input-group input:focus {
+    border-color: #1a5f66;
+    background: #fff;
+}
+
+/* ── BOTÓN ── */
+.btn-ingresar {
+    width: 100%;
+    padding: 13px;
+    background: linear-gradient(to right, #1a5f66, #e68a00);
+    border: none;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    border-radius: 30px;
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    transition: transform 0.2s, box-shadow 0.2s;
+    box-shadow: 0 4px 14px rgba(230, 138, 0, 0.35);
+    margin-top: 6px;
+}
+
+.btn-ingresar:hover {
+    transform: scale(1.03);
+    box-shadow: 0 6px 20px rgba(230, 138, 0, 0.45);
+}
+
+.arrow {
+    font-size: 18px;
+}
+
+/* ── FOOTER LINKS ── */
+.footer-links {
+    margin-top: 22px;
+}
+
+.footer-links a {
+    display: block;
+    color: #1a5f66;
+    text-decoration: underline;
+    font-size: 13px;
+    margin-bottom: 8px;
+    transition: color 0.2s;
+}
+
+.footer-links a:hover {
+    color: #e68a00;
+}

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GymIA - Login</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="login-container">
+        <div class="login-box">
+            <div class="logo-section">
+                <!-- LOGO PRINCIPAL: logo-gymia.png -->
+                <img src="logo-gymia.png" alt="GymIA Logo" class="logo">
+            </div>
+            <form>
+                <div class="input-group">
+                    <label for="usuario">Usuario</label>
+                    <input type="text" id="usuario" placeholder="Usuario">
+                </div>
+                <div class="input-group">
+                    <label for="password">Contraseña</label>
+                    <input type="password" id="password" placeholder="Contraseña">
+                </div>
+                <button type="submit" class="btn-ingresar">
+                    Ingresar <span class="arrow">↗</span>
+                </button>
+            </form>
+            <div class="footer-links">
+                <a href="#">Recuperar Contraseña</a>
+                <a href="#">Registrarse</a>
+            </div>
+        </div>
+    </div>
+
+    <!-- PLACA INFERIOR DERECHA: logo-placa.png -->
+    <img src="logo-placa.png" alt="GymIA" class="placa-logo">
+
+    <script>
+        document.querySelector('form').addEventListener('submit', function(e) {
+            e.preventDefault();
+
+            const usuario = document.getElementById('usuario').value.trim();
+            const password = document.getElementById('password').value.trim();
+
+            const USUARIO_VALIDO = 'admin';
+            const CLAVE_VALIDA   = '1234';
+
+            if (usuario === USUARIO_VALIDO && password === CLAVE_VALIDA) {
+                window.location.href = 'menu.html';
+            } else {
+                alert('❌ Usuario o contraseña incorrectos. Intentá de nuevo.');
+            }
+        });
+    </script>
+
+</body>
+</html>
