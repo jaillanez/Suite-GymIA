@@ -18,6 +18,8 @@
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Barlow', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
         .header { background: var(--primary); color: #fff; padding: 24px; text-align: center; }
+        .header-brand { display:flex; align-items:center; gap:16px; justify-content:center; }
+        .gym-logo { display:none; width: 140px; max-width: 140px; max-height: 140px; border-radius: 12px; object-fit: contain; background: rgba(255,255,255,0.08); padding: 6px; }
         .header h1 { font-family: 'Barlow Condensed', sans-serif; font-size: 32px; font-weight: 800; }
         .header p { font-size: 14px; opacity: 0.9; margin-top: 8px; }
         .container { max-width: 900px; margin: 0 auto; padding: 32px 20px; }
@@ -52,12 +54,24 @@
         .success-icon { font-size: 64px; margin-bottom: 16px; }
         .success-message h3 { font-family: 'Barlow Condensed', sans-serif; font-size: 24px; color: var(--primary); margin-bottom: 8px; }
         .footer { text-align: center; padding: 24px; color: var(--text-muted); font-size: 13px; }
+        .auth-required { display:none; background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:16px; text-align:center; margin-bottom:16px; }
+        .auth-required h4 { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; margin-bottom: 6px; color: var(--primary); }
+        .auth-required p { font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
+        .auth-actions { display:flex; gap:10px; justify-content:center; }
+        .btn-auth { padding: 10px 14px; border-radius: 8px; border: none; color: #fff; font-weight: 600; cursor: pointer; }
+        .btn-auth.login { background: var(--primary); }
+        .btn-auth.register { background: var(--secondary); }
+
+        @media (max-width: 768px) {
+            .header-brand { flex-direction: column; text-align: center; }
+            .gym-logo { width: 110px; max-width: 110px; max-height: 110px; }
+        }
     </style>
 </head>
 <body>
     <header class="header">
-        <div style="display:flex; align-items:center; gap:16px;">
-            <img id="gym-logo" src="" alt="Logo" style="display:none; max-width:80px; max-height:80px; border-radius:12px;">
+        <div class="header-brand">
+            <img id="gym-logo" class="gym-logo" src="" alt="Logo">
             <div>
                 <h1 id="gym-name">GymIA</h1>
                 <p id="gym-contact">📍 Av. Libertador 1234, Buenos Aires | 📞 +54 11 1234-5678</p>
@@ -83,14 +97,24 @@
                     <strong id="modal-class-name">Spinning</strong>
                     <div style="font-size:13px; color:var(--text-muted);" id="modal-class-info">Lunes 07:00 - Carlos García</div>
                 </div>
-                <form onsubmit="submitBooking(event)">
+
+                <div id="auth-required" class="auth-required">
+                    <h4>Iniciá sesión para reservar</h4>
+                    <p>Para confirmar tu reserva necesitamos vincularla a tu cuenta.</p>
+                    <div class="auth-actions">
+                        <button type="button" class="btn-auth login" onclick="loginFromReservation('login')">Iniciar sesión</button>
+                        <button type="button" class="btn-auth register" onclick="loginFromReservation('register')">Crear cuenta</button>
+                    </div>
+                </div>
+
+                <form id="booking-submit-form" onsubmit="submitBooking(event)">
                     <div class="form-group">
                         <label>Nombre completo</label>
-                        <input type="text" id="client-name" required placeholder="Juan Pérez">
+                        <input type="text" id="client-name" placeholder="Usuario autenticado" readonly>
                     </div>
                     <div class="form-group">
                         <label>Email</label>
-                        <input type="email" id="client-email" required placeholder="juan@email.com">
+                        <input type="email" id="client-email" placeholder="usuario@email.com" readonly>
                     </div>
                     <div class="form-group">
                         <label>Teléfono</label>

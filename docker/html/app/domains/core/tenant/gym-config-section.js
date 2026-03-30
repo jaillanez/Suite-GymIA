@@ -1,12 +1,24 @@
 import { APP_EVENTS } from '../../../core/events/event-types.js';
 
 export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', getToken, eventBus }) {
+  const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024;
   let selectedLogoFile = null;
   let gymConfigInitialized = false;
 
   function handleLogoUpload(input) {
     const file = input.files[0];
     if (file) {
+      if (file.size > MAX_LOGO_SIZE_BYTES) {
+        const message = document.getElementById('gym-config-mensaje');
+        if (message) {
+          message.style.display = 'block';
+          message.textContent = '✗ El logo supera el tamaño máximo permitido (5 MB).';
+          message.style.color = 'var(--danger)';
+        }
+        input.value = '';
+        return;
+      }
+
       selectedLogoFile = file;
       const preview = document.getElementById('logo-preview');
       const previewImg = document.getElementById('logo-preview-img');
@@ -51,53 +63,72 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
 
         let result;
 
-        if (selectedLogoFile) {
-          const formData = new FormData();
-          formData.append('file', selectedLogoFile);
+        try {
+          if (selectedLogoFile) {
+            const formData = new FormData();
+            formData.append('file', selectedLogoFile);
 
-          const headers = { Authorization: `Bearer ${getToken()}` };
-          const response = await fetch(`${apiBasePath}/gym/logo`, {
-            method: 'POST',
-            headers,
-            body: formData,
-          });
-          result = await response.json();
+            const headers = { Authorization: `Bearer ${getToken()}` };
+            const response = await fetch(`${apiBasePath}/gym/logo`, {
+              method: 'POST',
+              headers,
+              body: formData,
+            });
 
-          if (result?.success) {
-            document.getElementById('gym-logo').value = result.logo_url;
-            selectedLogoFile = null;
+            if (response.status === 413) {
+              mensaje.textContent = '✗ El archivo es demasiado grande para el servidor.';
+              mensaje.style.color = 'var(--danger)';
+              return;
+            }
+
+            if (!response.ok) {
+              const uploadError = await response.json().catch(() => ({}));
+              mensaje.textContent = `✗ Error al subir logo: ${uploadError?.error || 'Intenta de nuevo.'}`;
+              mensaje.style.color = 'var(--danger)';
+              return;
+            }
+
+            result = await response.json();
+
+            if (result?.success) {
+              document.getElementById('gym-logo').value = result.logo_url;
+              selectedLogoFile = null;
+            }
           }
-        }
 
-        if (result?.success || !selectedLogoFile) {
-          const settingsResult = await apiCall('/gym/settings', {
-            method: 'PUT',
-            body: JSON.stringify({
-              gym_name: document.getElementById('gym-name').value,
-              gym_subdomain: document.getElementById('gym-subdomain').value,
-              address: document.getElementById('gym-address').value,
-              phone: document.getElementById('gym-phone').value,
-              email: document.getElementById('gym-email').value,
-              logo_url: document.getElementById('gym-logo').value,
-            }),
-          });
+          if (result?.success || !selectedLogoFile) {
+            const settingsResult = await apiCall('/gym/settings', {
+              method: 'PUT',
+              body: JSON.stringify({
+                gym_name: document.getElementById('gym-name').value,
+                gym_subdomain: document.getElementById('gym-subdomain').value,
+                address: document.getElementById('gym-address').value,
+                phone: document.getElementById('gym-phone').value,
+                email: document.getElementById('gym-email').value,
+                logo_url: document.getElementById('gym-logo').value,
+              }),
+            });
 
-          if (settingsResult?.success) {
-            mensaje.textContent = '✓ Configuración guardada correctamente';
-            mensaje.style.color = 'var(--success)';
-            document.getElementById('booking-url').textContent = `${window.location.origin}/${document.getElementById('gym-subdomain').value}`;
-            selectedLogoFile = null;
-            document.getElementById('logo-preview').style.display = 'none';
-            eventBus?.emit(APP_EVENTS.TENANT_CONFIG_UPDATED, { source: 'gym-config-section' });
-            setTimeout(() => {
-              mensaje.style.display = 'none';
-            }, 3000);
+            if (settingsResult?.success) {
+              mensaje.textContent = '✓ Configuración guardada correctamente';
+              mensaje.style.color = 'var(--success)';
+              document.getElementById('booking-url').textContent = `${window.location.origin}/${document.getElementById('gym-subdomain').value}`;
+              selectedLogoFile = null;
+              document.getElementById('logo-preview').style.display = 'none';
+              eventBus?.emit(APP_EVENTS.TENANT_CONFIG_UPDATED, { source: 'gym-config-section' });
+              setTimeout(() => {
+                mensaje.style.display = 'none';
+              }, 3000);
+            } else {
+              mensaje.textContent = settingsResult?.error || '✗ Error al guardar configuración.';
+              mensaje.style.color = 'var(--danger)';
+            }
           } else {
-            mensaje.textContent = '✗ Error al guardar configuración.';
+            mensaje.textContent = `✗ Error al subir logo: ${result?.error || 'Intenta de nuevo.'}`;
             mensaje.style.color = 'var(--danger)';
           }
-        } else {
-          mensaje.textContent = `✗ Error al subir logo: ${result?.error || 'Intenta de nuevo.'}`;
+        } catch (_error) {
+          mensaje.textContent = '✗ No se pudo guardar. Revisá conexión e intentá de nuevo.';
           mensaje.style.color = 'var(--danger)';
         }
       });

@@ -1,9 +1,13 @@
 import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
+import { clearSession, getToken } from "../../../core/auth/session.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
 
 let selectedClass = null;
 let classesData = null;
+let currentUser = null;
+
+const PENDING_BOOKING_KEY = "gymia_pending_booking";
 
 function renderClasses() {
   const container = document.getElementById("classes-container");
@@ -57,11 +61,20 @@ function openModal(type, day, time, instructor, available, sessionId = null) {
   selectedClass = { type, day, time, instructor, available, sessionId };
   document.getElementById("modal-class-name").textContent = type;
   document.getElementById("modal-class-info").textContent = `${day} ${time} - ${instructor}`;
-  document.getElementById("booking-form").style.display = "block";
+
+  const hasSession = Boolean(getToken());
+  const authRequired = document.getElementById("auth-required");
+  const bookingSubmitForm = document.getElementById("booking-submit-form");
+
+  authRequired.style.display = hasSession ? "none" : "block";
+  bookingSubmitForm.style.display = hasSession ? "block" : "none";
   document.getElementById("success-message").classList.remove("show");
   document.getElementById("booking-modal").classList.add("active");
-  document.getElementById("client-name").value = "";
-  document.getElementById("client-email").value = "";
+
+  if (hasSession) {
+    hydrateBookingUser();
+  }
+
   document.getElementById("client-phone").value = "";
 }
 
@@ -72,33 +85,123 @@ function closeModal() {
 async function submitBooking(event) {
   event.preventDefault();
 
+  const token = getToken();
+  if (!token) {
+    persistPendingBooking();
+    redirectToAuth("login");
+    return;
+  }
+
   const payload = {
     session_id: selectedClass.sessionId,
     class_type: selectedClass.type,
     day: selectedClass.day,
     time: selectedClass.time,
-    client_name: document.getElementById("client-name").value,
-    client_email: document.getElementById("client-email").value,
+    client_name: currentUser?.name || undefined,
     client_phone: document.getElementById("client-phone").value,
   };
 
   try {
-    const result = await apiPublicCall("/gym/classes/book", {
+    const response = await fetch("/api/gym/classes/book", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
       body: JSON.stringify(payload),
     });
 
+    if (response.status === 401) {
+      clearSession();
+      persistPendingBooking();
+      redirectToAuth("login");
+      return;
+    }
+
+    const result = await response.json();
+
     if (result.success) {
-      document.getElementById("booking-form").style.display = "none";
+      document.getElementById("auth-required").style.display = "none";
+      document.getElementById("booking-submit-form").style.display = "none";
       document.getElementById("success-details").textContent = result.message;
       document.getElementById("success-message").classList.add("show");
+      sessionStorage.removeItem(PENDING_BOOKING_KEY);
       return;
     }
 
     alert(result.error || "Error al realizar la reserva");
   } catch (_error) {
     alert("Error de conexión");
+  }
+}
+
+function getRedirectTarget() {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
+function redirectToAuth(mode = "login") {
+  const params = new URLSearchParams({ next: getRedirectTarget() });
+  if (mode === "register") {
+    params.set("mode", "register");
+  }
+  window.location.href = `/index.html?${params.toString()}`;
+}
+
+function persistPendingBooking() {
+  if (!selectedClass) {
+    return;
+  }
+  sessionStorage.setItem(PENDING_BOOKING_KEY, JSON.stringify(selectedClass));
+}
+
+async function hydrateBookingUser() {
+  if (currentUser) {
+    document.getElementById("client-name").value = currentUser.name || "";
+    document.getElementById("client-email").value = currentUser.email || "";
+    return;
+  }
+
+  const token = getToken();
+  if (!token) {
+    return;
+  }
+
+  const response = await fetch("/api/auth/me", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      clearSession();
+    }
+    return;
+  }
+
+  currentUser = await response.json();
+  document.getElementById("client-name").value = currentUser.name || "";
+  document.getElementById("client-email").value = currentUser.email || "";
+}
+
+function restorePendingBooking() {
+  const pendingRaw = sessionStorage.getItem(PENDING_BOOKING_KEY);
+  if (!pendingRaw || !getToken()) {
+    return;
+  }
+
+  try {
+    const pending = JSON.parse(pendingRaw);
+    if (pending?.type && pending?.day && pending?.time) {
+      openModal(
+        pending.type,
+        pending.day,
+        pending.time,
+        pending.instructor || "Instructor",
+        Number(pending.available || 0),
+        pending.sessionId || null,
+      );
+    }
+  } catch (_error) {
+    sessionStorage.removeItem(PENDING_BOOKING_KEY);
   }
 }
 
@@ -139,7 +242,9 @@ function init() {
   window.openModal = openModal;
   window.closeModal = closeModal;
   window.submitBooking = submitBooking;
+  window.loginFromReservation = redirectToAuth;
   loadGymData();
+  restorePendingBooking();
 }
 
 document.addEventListener("DOMContentLoaded", init);

@@ -1,6 +1,11 @@
 import { setToken } from "../../../core/auth/session.js";
 import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
 
+function getPostAuthRedirect() {
+  const params = new URLSearchParams(window.location.search);
+  return params.get("next") || "Menu.html";
+}
+
 function setButtonLoading(button, isLoading) {
   if (isLoading) {
     button.classList.add("loading");
@@ -42,7 +47,7 @@ async function handleLoginSubmit(event) {
       setToken(data.token);
       showMessage(successMsg, "✓ Login exitoso");
       setTimeout(() => {
-        window.location.href = "Menu.html";
+        window.location.href = getPostAuthRedirect();
       }, 500);
       return;
     }
@@ -105,7 +110,7 @@ async function register() {
       setToken(data.token);
       showMessage(successMsg, "✓ Cuenta creada. Redirigiendo...");
       setTimeout(() => {
-        window.location.href = "Menu.html";
+        window.location.href = getPostAuthRedirect();
       }, 1000);
       return;
     }
@@ -125,6 +130,11 @@ function init() {
   form.addEventListener("submit", handleLoginSubmit);
   window.showRegister = showRegister;
   window.register = register;
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("mode") === "register") {
+    showRegister();
+  }
 }
 
 document.addEventListener("DOMContentLoaded", init);

@@ -1,9 +1,9 @@
 import { APP_EVENTS } from '../../../core/events/event-types.js';
 
 export function createGymiaChatHandlers({ apiBasePath = '/api', eventBus } = {}) {
-  async function sendToGymIA() {
+  async function sendToGymIA(customMessage) {
     const input = document.getElementById("gymia-input");
-    const msg = input.value.trim();
+    const msg = (customMessage || input.value || '').trim();
     if (!msg) {
       return;
     }
@@ -37,5 +37,9 @@ export function createGymiaChatHandlers({ apiBasePath = '/api', eventBus } = {})
     }
   }
 
-  return { sendToGymIA };
+  function sendQuickToGymIA(message) {
+    sendToGymIA(message);
+  }
+
+  return { sendToGymIA, sendQuickToGymIA };
 }

@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 import mercadopago
 from werkzeug.exceptions import HTTPException
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import inspect, text
 
 load_dotenv()
 
@@ -172,6 +173,7 @@ class User(db.Model):
     target_weight = db.Column(db.Float)
     height = db.Column(db.Float)
     role = db.Column(db.String(20), default='cliente')
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -328,9 +330,18 @@ class AuditLog(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+def ensure_schema_updates():
+    inspector = inspect(db.engine)
+    user_columns = {col['name'] for col in inspector.get_columns('users')}
+    if 'gym_settings_id' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN gym_settings_id INTEGER'))
+        db.session.commit()
+
+
 with app.app_context():
     try:
         db.create_all()
+        ensure_schema_updates()
     except IntegrityError:
         db.session.rollback()
 
@@ -463,6 +474,42 @@ def update_profile():
         }})
     
     return jsonify({'error': 'Usuario no encontrado'}), 404
+
+
+@app.route('/api/profile/change-password', methods=['POST'])
+@jwt_required()
+def change_password():
+    user_id = int(get_jwt_identity())
+    user = User.query.get(user_id)
+    data = request.json or {}
+
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+
+    current_password = data.get('current_password') or ''
+    new_password = data.get('new_password') or ''
+    confirm_password = data.get('confirm_password') or ''
+
+    if not current_password or not new_password or not confirm_password:
+        return build_error_response('Completá todos los campos de contraseña', 400, 'validation_error')
+
+    if len(new_password) < 3:
+        return build_error_response('La nueva contraseña debe tener al menos 3 caracteres', 400, 'validation_error')
+
+    if new_password != confirm_password:
+        return build_error_response('La confirmación no coincide con la nueva contraseña', 400, 'validation_error')
+
+    if not bcrypt.check_password_hash(user.password, current_password):
+        return build_error_response('La contraseña actual es incorrecta', 400, 'validation_error')
+
+    if bcrypt.check_password_hash(user.password, new_password):
+        return build_error_response('La nueva contraseña debe ser distinta a la actual', 400, 'validation_error')
+
+    user.password = bcrypt.generate_password_hash(new_password).decode('utf-8')
+    create_audit_log('password_changed', 'user', user.id, actor_user_id=user.id)
+    db.session.commit()
+
+    return jsonify({'success': True, 'message': 'Contraseña actualizada correctamente'})
 
 
 @app.route('/api/dashboard', methods=['GET'])
@@ -1279,6 +1326,7 @@ def get_all_users():
         return forbidden
     
     users = User.query.all()
+    gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
     return jsonify({
         'users': [{
             'id': u.id,
@@ -1288,9 +1336,95 @@ def get_all_users():
             'plan': u.plan,
             'plan_status': u.plan_status,
             'role': u.role,
+            'gym_settings_id': u.gym_settings_id,
+            'gym_name': gyms_by_id[u.gym_settings_id].gym_name if u.gym_settings_id in gyms_by_id else None,
             'created_at': u.created_at.isoformat() if u.created_at else None
         } for u in users]
     })
+
+
+@app.route('/api/v1/admin/gyms', methods=['GET'])
+@jwt_required()
+def list_gyms_for_admin_assignment():
+    _user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+
+    gyms = GymSettings.query.order_by(GymSettings.gym_name.asc()).all()
+    return jsonify({
+        'gyms': [
+            {
+                'id': gym.id,
+                'gym_name': gym.gym_name or 'Mi Gimnasio',
+                'gym_subdomain': gym.gym_subdomain,
+                'admin_id': gym.admin_id,
+            }
+            for gym in gyms
+        ]
+    })
+
+
+@app.route('/api/v1/admin/users', methods=['POST'])
+@jwt_required()
+def create_user_as_admin():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+
+    data = request.json or {}
+    name = (data.get('name') or '').strip()
+    last_name = (data.get('last_name') or '').strip()
+    email = (data.get('email') or '').strip().lower()
+    password = data.get('password') or ''
+    gym_settings_id = data.get('gym_settings_id')
+
+    if not name or not email or not password or not gym_settings_id:
+        return build_error_response('Faltan campos obligatorios', 400, 'validation_error')
+
+    try:
+        gym_settings_id = int(gym_settings_id)
+    except (TypeError, ValueError):
+        return build_error_response('Gimnasio inválido', 400, 'validation_error')
+
+    if User.query.filter_by(email=email).first():
+        return build_error_response('El email ya está registrado', 400, 'validation_error')
+
+    gym_settings = GymSettings.query.get(gym_settings_id)
+    if not gym_settings:
+        return build_error_response('Gimnasio no encontrado', 404, 'not_found')
+
+    initials = ''.join([n[0] for n in name.split()])[:2].upper() or 'U'
+    user = User(
+        email=email,
+        password=bcrypt.generate_password_hash(password).decode('utf-8'),
+        name=name,
+        last_name=last_name,
+        avatar_initials=initials,
+        role='cliente',
+        gym_settings_id=gym_settings.id,
+    )
+
+    db.session.add(user)
+    create_audit_log(
+        'admin_user_created',
+        'user',
+        actor_user_id=admin_user.id,
+        detail=f'user_email={email};gym_settings_id={gym_settings.id}'
+    )
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'user': {
+            'id': user.id,
+            'name': user.name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'role': user.role,
+            'gym_settings_id': user.gym_settings_id,
+            'gym_name': gym_settings.gym_name,
+        }
+    }), 201
 
 
 @app.route('/api/admin/dashboard', methods=['GET'])
@@ -1598,14 +1732,20 @@ def get_gym_classes():
 
 
 @app.route('/api/gym/classes/book', methods=['POST'])
+@jwt_required()
 def book_gym_class():
+    user_id = int(get_jwt_identity())
+    user = User.query.get(user_id)
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+
     data = request.json
     session_id = data.get('session_id')
     class_type = data.get('class_type')
     day = data.get('day')
     time = data.get('time')
-    client_name = data.get('client_name')
-    client_email = data.get('client_email')
+    client_name = (data.get('client_name') or f"{user.name} {user.last_name or ''}").strip()
+    client_email = user.email
     client_phone = data.get('client_phone')
     
     if not all([class_type, day, time, client_name, client_email]):

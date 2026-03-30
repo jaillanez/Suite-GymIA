@@ -179,52 +179,155 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
   }
 
   async function loadAdminUsers() {
-    const data = await apiCall("/admin/users");
     const container = document.getElementById("admin-users");
-    if (data?.users) {
-      container.innerHTML = `
-        <table style="width:100%; border-collapse:collapse;">
-          <thead>
-            <tr style="border-bottom:1px solid var(--border);">
-              <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Nombre</th>
-              <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Email</th>
-              <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Plan</th>
-              <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
-              <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Rol</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${data.users
-              .map(
-                (user) => `
-              <tr style="border-bottom:1px solid var(--border);">
-                <td style="padding:12px 8px; font-size:13px;">${user.name} ${user.last_name || ""}</td>
-                <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${user.email}</td>
-                <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${user.plan || "Sin plan"}</span></td>
-                <td style="padding:12px 8px; text-align:center;">
-                  <span style="padding:4px 10px; background:${
-                    user.plan_status === "active" ? "rgba(78,205,196,0.15)" : "rgba(255,107,107,0.15)"
-                  }; color:${user.plan_status === "active" ? "var(--success)" : "var(--danger)"}; border-radius:20px; font-size:11px; font-weight:700;">
-                    ${user.plan_status === "active" ? "Activo" : "Inactivo"}
-                  </span>
-                </td>
-                <td style="padding:12px 8px; text-align:center;">
-                  <span style="padding:4px 10px; background:${
-                    user.role === "admin" ? "rgba(230,138,0,0.15)" : "rgba(26,95,102,0.15)"
-                  }; color:${user.role === "admin" ? "var(--orange)" : "var(--teal)"}; border-radius:20px; font-size:11px; font-weight:700;">
-                    ${user.role === "admin" ? "Admin" : "Cliente"}
-                  </span>
-                </td>
-              </tr>
-            `,
-              )
-              .join("")}
-          </tbody>
-        </table>
-      `;
-    } else {
-      container.innerHTML = '<p style="color:var(--danger);">Error al cargar usuarios</p>';
+    if (!container) {
+      return;
     }
+
+    const [usersData, gymsData] = await Promise.all([apiCall("/admin/users"), apiCall("/v1/admin/gyms")]);
+
+    if (!usersData?.users || !gymsData?.gyms) {
+      container.innerHTML = '<p style="color:var(--danger);">Error al cargar usuarios/gimnasios</p>';
+      return;
+    }
+
+    const gymOptions = gymsData.gyms
+      .map(
+        (gym) => `<option value="${gym.id}">${gym.gym_name || "Mi Gimnasio"}${
+          gym.gym_subdomain ? ` (${gym.gym_subdomain})` : ""
+        }</option>`,
+      )
+      .join("");
+
+    const renderUsersRows = (users) =>
+      users
+        .map(
+          (user) => `
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:12px 8px; font-size:13px;">${user.name} ${user.last_name || ""}</td>
+              <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${user.email}</td>
+              <td style="padding:12px 8px; font-size:13px;">${user.gym_name || "-"}</td>
+              <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${user.plan || "Sin plan"}</span></td>
+              <td style="padding:12px 8px; text-align:center;">
+                <span style="padding:4px 10px; background:${
+                  user.plan_status === "active" ? "rgba(78,205,196,0.15)" : "rgba(255,107,107,0.15)"
+                }; color:${user.plan_status === "active" ? "var(--success)" : "var(--danger)"}; border-radius:20px; font-size:11px; font-weight:700;">
+                  ${user.plan_status === "active" ? "Activo" : "Inactivo"}
+                </span>
+              </td>
+              <td style="padding:12px 8px; text-align:center;">
+                <span style="padding:4px 10px; background:${
+                  user.role === "admin" ? "rgba(230,138,0,0.15)" : "rgba(26,95,102,0.15)"
+                }; color:${user.role === "admin" ? "var(--orange)" : "var(--teal)"}; border-radius:20px; font-size:11px; font-weight:700;">
+                  ${user.role === "admin" ? "Admin" : "Cliente"}
+                </span>
+              </td>
+            </tr>
+          `,
+        )
+        .join("");
+
+    container.innerHTML = `
+      <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border); margin-bottom:20px;">
+        <h4 style="font-size:14px; margin-bottom:12px;">Crear cliente y vincular gimnasio</h4>
+        <form id="admin-create-client-form" style="display:grid; gap:10px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <input id="new-client-name" type="text" placeholder="Nombre" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            <input id="new-client-last-name" type="text" placeholder="Apellido" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <input id="new-client-email" type="email" placeholder="Email" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            <input id="new-client-password" type="password" placeholder="Contraseña" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+          </div>
+          <div>
+            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Gimnasio</label>
+            <select id="new-client-gym" style="width:100%; padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+              <option value="">Seleccionar gimnasio</option>
+              ${gymOptions}
+            </select>
+          </div>
+          <div id="admin-users-message" style="font-size:12px; color:var(--text-muted);"></div>
+          <div style="display:flex; justify-content:flex-end;">
+            <button type="submit" style="padding:10px 14px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer;">Crear cliente</button>
+          </div>
+        </form>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:10px;">
+        <div style="font-size:12px; color:var(--text-muted);">Filtrar clientes por gimnasio</div>
+        <select id="admin-users-gym-filter" style="min-width:280px; padding:8px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+          <option value="">Todos los gimnasios</option>
+          ${gymOptions}
+        </select>
+      </div>
+
+      <table style="width:100%; border-collapse:collapse;">
+        <thead>
+          <tr style="border-bottom:1px solid var(--border);">
+            <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Nombre</th>
+            <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Email</th>
+            <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Gimnasio</th>
+            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Plan</th>
+            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
+            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Rol</th>
+          </tr>
+        </thead>
+        <tbody id="admin-users-table-body">
+          ${renderUsersRows(usersData.users)}
+        </tbody>
+      </table>
+    `;
+
+    const form = document.getElementById("admin-create-client-form");
+    const message = document.getElementById("admin-users-message");
+    const filterSelect = document.getElementById("admin-users-gym-filter");
+    const tableBody = document.getElementById("admin-users-table-body");
+
+    filterSelect?.addEventListener("change", () => {
+      const selectedGymId = Number(filterSelect.value || 0);
+      const filteredUsers = selectedGymId
+        ? usersData.users.filter((user) => Number(user.gym_settings_id || 0) === selectedGymId)
+        : usersData.users;
+
+      if (!filteredUsers.length) {
+        tableBody.innerHTML =
+          '<tr><td colspan="6" style="padding:16px; text-align:center; color:var(--text-muted);">No hay clientes para el gimnasio seleccionado.</td></tr>';
+        return;
+      }
+
+      tableBody.innerHTML = renderUsersRows(filteredUsers);
+    });
+
+    form?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      message.textContent = "Creando cliente...";
+
+      const payload = {
+        name: document.getElementById("new-client-name")?.value?.trim(),
+        last_name: document.getElementById("new-client-last-name")?.value?.trim(),
+        email: document.getElementById("new-client-email")?.value?.trim(),
+        password: document.getElementById("new-client-password")?.value || "",
+        gym_settings_id: Number(document.getElementById("new-client-gym")?.value || 0),
+      };
+
+      if (!payload.name || !payload.email || !payload.password || !payload.gym_settings_id) {
+        message.textContent = "Completá nombre, email, contraseña y gimnasio.";
+        return;
+      }
+
+      const response = await apiCall("/v1/admin/users", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+      if (response?.success) {
+        message.textContent = "Cliente creado correctamente.";
+        await loadAdminUsers();
+        return;
+      }
+
+      message.textContent = response?.error || "No se pudo crear el cliente.";
+    });
   }
 
   async function loadAdminInvoices() {

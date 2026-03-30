@@ -71,3 +71,5 @@ Fase 2 completada:
 3. Event-driven UI con `event-bus.js` y eventos tipados (`event-types.js`).
 4. Contratos de datos base en JSDoc (`core/contracts/types.js`) para consumo por dominios.
 5. Wiring del dashboard reducido a composicion de handlers por dominio.
+6. Topbar con titulo dinamico por vista (`topbar-controller.js`) y centro de notificaciones en tiempo real (`notifications-center.js`).
+7. Acciones rapidas para GymIA Chat desde UI (`sendQuickToGymIA`).

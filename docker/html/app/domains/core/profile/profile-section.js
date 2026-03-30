@@ -60,11 +60,38 @@ export function createProfileSectionHandlers({ apiCall, formatDate, eventBus, on
           <span style="font-weight:600;">${user.membership_start ? formatDate(user.membership_start) : 'No definido'}</span>
         </div>
       </div>
+
+      <div style="margin-top:24px; padding:16px; background:var(--bg3); border-radius:12px; max-width:500px;">
+        <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:600; margin-bottom:12px;">Cambiar contraseña</div>
+        <form id="passwordForm" style="display:grid; gap:12px;">
+          <div>
+            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Contraseña actual</label>
+            <input type="password" id="perfil-password-actual" placeholder="Ingresá tu contraseña actual" style="width:100%; padding:12px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+          </div>
+          <div>
+            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Nueva contraseña</label>
+            <input type="password" id="perfil-password-nueva" placeholder="Mínimo 3 caracteres" style="width:100%; padding:12px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+          </div>
+          <div>
+            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Repetir nueva contraseña</label>
+            <input type="password" id="perfil-password-confirmar" placeholder="Repetí la nueva contraseña" style="width:100%; padding:12px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+          </div>
+          <div id="perfil-password-mensaje" style="font-size:13px; color:var(--text-muted);"></div>
+          <button type="submit" style="padding:12px; background:linear-gradient(135deg, var(--teal), var(--orange)); border:none; border-radius:8px; color:#fff; font-size:14px; font-weight:600; cursor:pointer;">
+            🔐 Actualizar contraseña
+          </button>
+        </form>
+      </div>
     `;
 
     document.getElementById('perfilForm').addEventListener('submit', async (event) => {
       event.preventDefault();
       await guardarPerfil();
+    });
+
+    document.getElementById('passwordForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      await cambiarPassword();
     });
   }
 
@@ -101,6 +128,37 @@ export function createProfileSectionHandlers({ apiCall, formatDate, eventBus, on
       mensaje.textContent = '✗ Error al guardar. Intenta de nuevo.';
       mensaje.style.color = 'var(--danger)';
     }
+  }
+
+  async function cambiarPassword() {
+    const message = document.getElementById('perfil-password-mensaje');
+    const currentPassword = document.getElementById('perfil-password-actual').value;
+    const newPassword = document.getElementById('perfil-password-nueva').value;
+    const confirmPassword = document.getElementById('perfil-password-confirmar').value;
+
+    message.textContent = '⏳ Actualizando contraseña...';
+    message.style.color = 'var(--text-muted)';
+
+    const response = await apiCall('/profile/change-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+        confirm_password: confirmPassword,
+      }),
+    });
+
+    if (response?.success) {
+      message.textContent = response.message || '✓ Contraseña actualizada correctamente';
+      message.style.color = 'var(--success)';
+      document.getElementById('perfil-password-actual').value = '';
+      document.getElementById('perfil-password-nueva').value = '';
+      document.getElementById('perfil-password-confirmar').value = '';
+      return;
+    }
+
+    message.textContent = response?.error || '✗ No se pudo actualizar la contraseña.';
+    message.style.color = 'var(--danger)';
   }
 
   return { loadPerfil };

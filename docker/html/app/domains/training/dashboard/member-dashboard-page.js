@@ -22,7 +22,7 @@ function formatDate(dateStr) {
 
 export function initMemberDashboardPage({ eventBus }) {
     const { loadGymSidebarConfig } = createGymSidebarHandlers({ apiCall });
-    const { sendToGymIA } = createGymiaChatHandlers({ apiBasePath: API_URL, eventBus });
+    const { sendToGymIA, sendQuickToGymIA } = createGymiaChatHandlers({ apiBasePath: API_URL, eventBus });
     const {
         loadAdminDashboard,
         loadAdminUsers,
@@ -88,6 +88,7 @@ export function initMemberDashboardPage({ eventBus }) {
         showPage,
         logout: userContext.logout,
         sendToGymIA,
+        sendQuickToGymIA,
         generarQR,
         copyBookingUrl,
         handleLogoUpload,
@@ -100,6 +101,7 @@ export function initMemberDashboardPage({ eventBus }) {
     if (!requireSession('index.html')) { return; }
     userContext.loadUserProfile();
     loadDashboardPage();
+    eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page: 'dashboard' });
     const today = new Date();
     document.getElementById('current-date').textContent = '📅 ' + today.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }

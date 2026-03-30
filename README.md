@@ -93,4 +93,5 @@ docker compose restart nginx
 - Guía general del agente: `AGENTS.md`
 - Guía backend: `backend/AGENT.md`
 - Guías del frontend modular: `docker/html/app/README.md`
+- Roadmap por fases: `docs/ROADMAP_FASES.md`
 - Documentos funcionales/técnicos: `docs/`

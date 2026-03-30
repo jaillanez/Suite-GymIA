@@ -117,6 +117,8 @@ Cada gimnasio (admin) tiene su propia configuración en la tabla `gym_settings`:
 
 12. **Deploy local tras rebuild**: Si hay 404/502 luego de `docker compose up -d --build`, reiniciar nginx con `docker compose restart nginx`.
 
+13. **Roadmap por fases**: Usar `docs/ROADMAP_FASES.md` como referencia para retomar implementaciones por etapas.
+
 ## Credenciales de Prueba
 
 - **Admin principal**: admin@gymia.com / admin123
