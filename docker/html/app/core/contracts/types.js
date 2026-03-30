@@ -1,0 +1,84 @@
+/**
+ * @typedef {'cliente'|'admin'} UserRole
+ */
+
+/**
+ * @typedef {{
+ *   id?: number,
+ *   name: string,
+ *   email: string,
+ *   role: UserRole,
+ *   avatar_initials?: string,
+ *   plan?: string,
+ *   plan_status?: 'active'|'inactive'|string,
+ *   membership_start?: string,
+ *   plan_end_date?: string,
+ *   last_name?: string,
+ *   current_weight?: number|null,
+ *   target_weight?: number|null,
+ *   height?: number|null
+ * }} UserProfile
+ */
+
+/**
+ * @typedef {{
+ *   success?: boolean,
+ *   error?: string,
+ *   message?: string
+ * }} ApiBaseResponse
+ */
+
+/**
+ * @typedef {{
+ *   date: string,
+ *   weight?: number
+ * }} ProgressEntry
+ */
+
+/**
+ * @typedef {{
+ *   class_type: string,
+ *   date: string,
+ *   instructor?: string,
+ *   room?: string,
+ *   status: string
+ * }} ScheduleEntry
+ */
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   muscle_group?: string,
+ *   exercises?: Array<unknown>
+ * }} RoutineEntry
+ */
+
+/**
+ * @typedef {{
+ *   id?: number,
+ *   invoice_number?: string,
+ *   date: string,
+ *   description?: string,
+ *   amount: number,
+ *   status: 'paid'|'pending'|string
+ * }} InvoiceEntry
+ */
+
+/**
+ * @typedef {{
+ *   gym_name?: string,
+ *   gym_subdomain?: string,
+ *   logo_url?: string,
+ *   address?: string,
+ *   phone?: string,
+ *   email?: string,
+ *   primary_color?: string,
+ *   secondary_color?: string
+ * }} GymSettings
+ */
+
+/**
+ * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
+ */
+
+export {};

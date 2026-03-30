@@ -1,0 +1,74 @@
+import { canAccessPage } from '../core/auth/authorization.js';
+import { APP_EVENTS } from '../core/events/event-types.js';
+
+export function createDashboardRouter(handlers) {
+  function activateSection(sectionId) {
+    const section = document.getElementById(sectionId);
+    if (section) section.classList.add('active');
+  }
+
+  return function showPage(page, triggerElement) {
+    if (!canAccessPage(handlers.getCurrentUserRole(), page)) {
+      return;
+    }
+
+    document.querySelectorAll('.nav-item').forEach((item) => item.classList.remove('active'));
+    const eventTarget = triggerElement || window.event?.currentTarget;
+    if (eventTarget) {
+      eventTarget.classList.add('active');
+    }
+
+    document.getElementById('main-content').style.display = page === 'dashboard' ? 'block' : 'none';
+    document.querySelectorAll('.page-section').forEach((section) => section.classList.remove('active'));
+
+    if (page === 'dashboard') {
+      handlers.loadDashboardPage();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
+    if (page === 'facturacion') {
+      handlers.loadFacturacion();
+    }
+    if (page === 'admin-dashboard') {
+      activateSection('section-admin-dashboard');
+      handlers.loadAdminDashboard();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
+    if (page === 'admin-users') {
+      activateSection('section-admin-users');
+      handlers.loadAdminUsers();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
+    if (page === 'admin-invoices') {
+      activateSection('section-admin-invoices');
+      handlers.loadAdminInvoices();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
+    if (page === 'admin-schedules') {
+      activateSection('section-admin-schedules');
+      handlers.loadAdminSchedules();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
+    if (page === 'admin-gym-config') {
+      const section = document.getElementById('section-admin-gym-config');
+      if (section) section.classList.add('active');
+      handlers.loadGymConfig();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
+
+    const section = document.getElementById(`section-${page}`);
+    if (section) section.classList.add('active');
+
+    if (page === 'rutinas') handlers.loadRutinas();
+    if (page === 'turnos') handlers.loadTurnos();
+    if (page === 'progreso') handlers.loadProgreso();
+    if (page === 'perfil') handlers.loadPerfil();
+
+    handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+  };
+}

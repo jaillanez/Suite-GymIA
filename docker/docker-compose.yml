@@ -23,7 +23,7 @@ services:
 
   api:
     build:
-      context: ./main_api
+      context: ../backend/main_api
       dockerfile: Dockerfile
     container_name: gymia_api
     restart: unless-stopped
@@ -38,6 +38,8 @@ services:
       FLASK_ENV: production
     ports:
       - "5001:5000"
+    volumes:
+      - uploads_data:/app/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -46,7 +48,7 @@ services:
 
   api_facturacion:
     build:
-      context: ./facturacion_api
+      context: ../backend/facturacion_api
       dockerfile: Dockerfile
     container_name: gymia_api_facturacion
     restart: unless-stopped
@@ -88,3 +90,4 @@ networks:
 
 volumes:
   postgres_data:
+  uploads_data:

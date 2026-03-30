@@ -596,67 +596,6 @@
         </div>
     </div>
 
-    <script>
-        let selectedPaymentMethod = 'card';
-
-        function selectPayment(element, method) {
-            document.querySelectorAll('.payment-method').forEach(el => el.classList.remove('selected'));
-            element.classList.add('selected');
-            selectedPaymentMethod = method;
-        }
-
-        function processPayment() {
-            const btn = document.getElementById('payButton');
-            btn.textContent = '⏳ Procesando pago...';
-            btn.disabled = true;
-
-            setTimeout(() => {
-                btn.textContent = '✓ Redirigiendo a Mercado Pago...';
-                
-                const mp = new MercadoPago('YOUR_PUBLIC_KEY', {
-                    locale: 'es-AR'
-                });
-
-                const cardData = {
-                    cardholderName: document.getElementById('cardholderName').value,
-                    identificationType: 'CPF',
-                    identificationNumber: document.getElementById('docNumber').value,
-                };
-
-                mp.createCardToken(cardData)
-                    .then(cardToken => {
-                        console.log('Card token:', cardToken);
-                        window.location.href = 'payment-success.html';
-                    })
-                    .catch(error => {
-                        alert('Error al procesar el pago. Verifica los datos de tu tarjeta.');
-                        btn.textContent = 'Pagar con Mercado Pago →';
-                        btn.disabled = false;
-                    });
-            }, 2000);
-        }
-
-        function showRenewModal() {
-            alert('🎉 ¡Próximamente! Redirigiendo a Mercado Pago para renovar tu membresía con descuento.');
-        }
-
-        document.getElementById('cardNumber').addEventListener('input', function(e) {
-            let value = e.target.value.replace(/\D/g, '');
-            value = value.replace(/(\d{4})(?=\d)/g, '$1 ');
-            e.target.value = value.substring(0, 19);
-        });
-
-        document.getElementById('cvv').addEventListener('input', function(e) {
-            e.target.value = e.target.value.replace(/\D/g, '').substring(0, 4);
-        });
-
-        document.getElementById('expirationDate').addEventListener('input', function(e) {
-            let value = e.target.value.replace(/\D/g, '');
-            if (value.length >= 2) {
-                value = value.substring(0, 2) + '/' + value.substring(2, 4);
-            }
-            e.target.value = value;
-        });
-    </script>
+    <script type="module" src="app/domains/billing/payments/facturacion-page.js"></script>
 </body>
 </html>

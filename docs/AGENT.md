@@ -1,0 +1,671 @@
+# Agente IA - GymIA
+
+## Contexto del Proyecto
+
+GymIA es un sistema de gestión de gimnasios multi-tenant desarrollado con:
+- **Frontend**: HTML/CSS/JS (Vanilla modular por dominios, Fase 2 DDD)
+- **Backend**: Flask (Python) con SQLAlchemy
+- **Base de datos**: PostgreSQL en Docker
+- **Proxy**: nginx en Docker
+- **Autenticación**: JWT
+- **Pagos**: Mercado Pago
+- **IA**: Google Gemini AI
+
+## Estructura Clave
+
+```
+~/Projects/Gymia/
+├── backend/main_api/app.py       # API principal (fuente)
+├── docker/
+│   ├── docker-compose.yml      # Orquestación
+│   ├── html/                    # Frontend
+│   │   ├── index.html          # Login
+│   │   ├── Menu.html           # Dashboard
+│   │   └── reservas.html       # Reservas públicas
+│   │   └── app/                # Frontend DDD (router, shell, domains, core, infrastructure)
+├── backend/
+│   ├── main_api/               # API principal
+│   ├── facturacion_api/        # API de facturación
+│   └── AGENT.md                # Guía backend
+└── docs/                       # Documentación
+```
+
+## Comandos Útiles
+
+### Docker
+```bash
+# Ver contenedores
+docker ps
+
+# Reiniciar API
+cd ~/Projects/Gymia/docker && docker compose restart api
+
+# Reiniciar todo
+cd ~/Projects/Gymia/docker && docker compose restart
+
+# Ver logs de API
+docker logs gymia_api
+
+# Reconstruir y subir
+cd ~/Projects/Gymia/docker && docker compose up -d --build api
+```
+
+### Base de datos
+```bash
+# Conectar a PostgreSQL
+docker exec -it gymia_db psql -U gymia_user -d gymia
+
+# Ver tablas
+docker exec gymia_db psql -U gymia_user -d gymia -c "\dt"
+
+# Ver usuarios
+docker exec gymia_db psql -U gymia_user -d gymia -c "SELECT id, email, role FROM users;"
+
+# Ver settings de gyms
+docker exec gymia_db psql -U gymia_user -d gymia -c "SELECT id, gym_name, admin_id FROM gym_settings;"
+```
+
+### API Testing
+```bash
+# Login
+curl -X POST http://localhost/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@gymia.com","password":"admin123"}'
+
+# Con token
+TOKEN="tu_token_aqui"
+curl http://localhost/api/gym/settings \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+## Multi-tenant
+
+Cada gimnasio (admin) tiene su propia configuración en la tabla `gym_settings`:
+- `admin_id` vincula la configuración al usuario admin
+- `gym_subdomain` es único y público (ej: `excelencia`)
+- `logo_url` apunta a `/uploads/<filename>`
+
+### Endpoints importantes
+- `GET /api/gym/settings` - Configuración del admin (requiere JWT)
+- `PUT /api/gym/settings` - Actualizar config (admin)
+- `POST /api/gym/logo` - Subir logo (admin)
+- `GET /api/gym/public/<subdomain>` - Config pública (sin auth)
+
+## Tips para el Agente
+
+1. **Fuente única de backend**: Editar siempre dentro de `backend/main_api/` y `backend/facturacion_api/` (no mantener duplicados en `docker/`).
+
+2. **Reiniciar después de cambios**: El contenedor no recompila automáticamente
+
+3. **Verificar nginx**: Si algo no funciona por puerto 80, revisar `docker/nginx/nginx.conf`
+
+4. **Rutas de Flask**: El orden importa. `/uploads/<filename>` debe estar antes de `/<subdomain>`
+
+5. **JWT en frontend**: Usar `localStorage.getItem('gymia_token')` para obtener el token
+
+6. **Logs**: Si hay errores, revisar `docker logs gymia_api`
+
+7. **Frontend DDD (source of truth)**: La lógica de frontend vive en `docker/html/app/`.
+
+8. **Router y permisos frontend**: Usar `docker/html/app/router/dashboard-router.js` + `docker/html/app/core/auth/authorization.js` para navegación y control de acceso.
+
+9. **Event-driven UI frontend**: Usar `docker/html/app/infrastructure/events/event-bus.js` y `docker/html/app/core/events/event-types.js` para desacoplar dominios.
+
+10. **Contratos tipados frontend**: Mantener DTOs con JSDoc en `docker/html/app/core/contracts/types.js`.
+
+11. **Smokes por fase**: Ejecutar `docker/smoke_phase0.sh` y `docker/smoke_phase1.sh` después de cambios en backend/frontend.
+
+12. **Deploy local tras rebuild**: Si hay 404/502 luego de `docker compose up -d --build`, reiniciar nginx con `docker compose restart nginx`.
+
+## Credenciales de Prueba
+
+- **Admin principal**: admin@gymia.com / admin123
+- **Excelencia**: excelencia@gymia.com / Excelencia-159
+
+## Errores Comunes
+
+### 404 en API
+- Verificar que el contenedor esté corriendo: `docker ps`
+- Reiniciar: `docker compose restart api`
+
+### Logo no aparece
+- Verificar que `/uploads/` esté configurado en nginx
+- Verificar que la ruta `uploaded_file` esté registrada en Flask
+
+### Datos no persisten
+- Verificar que `admin_id` esté correctamente vinculado
+- Consultar: `SELECT * FROM gym_settings WHERE admin_id = <id>;`
+
+## Pendientes Conocidos
+
+- [x] Frontend de reservas refleja clases creadas en Administración > Horarios
+- [ ] Frontend de reservas: logo/branding por subdominio en todos los escenarios
+- [ ] Validación de subdominios duplicados
+- [ ] Sistema de facturación completo
+
+## Estado de Implementación
+
+- [x] Fase 0: base técnica (timeouts frontend, errores consistentes, correlation_id, health versionado)
+- [x] Fase 1: permisos admin/cliente, idempotencia en reservas/pagos, scheduling con cupos y waitlist, freeze/reactivate de suscripción
+- [ ] Fase 2+: módulos enterprise pendientes (CRM, rewards, nutrition, command center, IoT)
+
+## Color Scheme Default
+
+```css
+--teal: #1a5f66
+--orange: #e68a00
+--primary: #1a5f66
+--secondary: #e68a00
+```
+Propósito del repositorio
+Este repositorio implementa GymIA, una suite SaaS modular para gimnasios, estudios fitness y cadenas multi-sucursal, construida como plataforma de negocio, operación, experiencia digital e inteligencia aplicada. El sistema combina:
+Backoffice transaccional: membresías, contratos, facturación, ventas, CRM, operaciones y logística.
+Experiencia digital del socio: web/app, reservas, pagos, onboarding, comunicación omnicanal y seguimiento personalizado.
+IA transversal: análisis predictivo, lenguaje natural, recomendaciones, automatización conversacional, visión computacional y scoring operativo.
+Interoperabilidad física: wearables, sensores, hardware de acceso, consolas fitness, lockers y pantallas en sala.
+El objetivo del producto es ofrecer una plataforma integral, multi-tenant, orientada a eventos y apoyada por IA, capaz de servir tanto a un gimnasio boutique como a una red de franquicias.
+
+Cómo debe entender el agente el tipo de sistema
+Cuando trabajes en este repositorio, asumí siempre que GymIA es:
+Una suite de negocio y operación, no solo un frontend ni solo una API.
+Un producto multi-módulo, con dominios bien separados y contratos explícitos entre servicios.
+Un SaaS multi-empresa / multi-sucursal, con aislamiento de datos, configuración por cliente y trazabilidad completa.
+Un sistema event-driven, donde muchos procesos se disparan por eventos de negocio.
+Un sistema AI-first pero rules-first en procesos críticos: la IA sugiere, clasifica, resume, predice y asiste; las decisiones sensibles deben quedar validadas por reglas, permisos y auditoría.
+Un sistema conversacional, donde el lenguaje natural no es un extra sino una interfaz principal para socios, staff y gerencia.
+Un sistema híbrido físico-digital, porque parte del valor depende de hardware, sensores, acceso, pantallas y dispositivos externos.
+Nunca reduzcas GymIA a “un CRUD con chatbot”.
+
+Definición oficial del sistema para usar en prompts o instrucciones
+Usar esta definición base cuando se necesite orientar a otro agente:
+GymIA es una suite SaaS modular para la industria fitness, multi-tenant y multi-sucursal, orientada a dominio, construida con backend en Python, base de datos PostgreSQL y frontend en Next.js. El sistema integra operaciones, facturación, reservas, CRM, e-commerce, gamificación, wearables, IoT y asistentes conversacionales. La IA se utiliza en todos los módulos para análisis predictivo, automatización, NLP, recomendaciones, scoring y visión computacional, pero los procesos críticos deben resolverse con reglas explícitas, validaciones, permisos y auditoría.
+Versión breve:
+GymIA es una plataforma fitness enterprise AI-native, multi-tenant, event-driven y conversacional.
+
+Alcance funcional esperado
+El agente debe asumir que el repositorio puede contener o crecer hacia los siguientes dominios:
+Core ERP & Billing
+Smart Scheduling / Operaciones
+AI Personal Trainer
+AI Concierge / Omnicanalidad
+Wearables, salud y gamificación
+GymIA Store / retail / lockers
+Command Center / analítica / dashboards
+Smart Nutrition
+Pantallas interactivas / leaderboards
+Sales Pipeline / CRM comercial
+Middleware IoT / Hardware Handshake
+Cada módulo debe diseñarse con fronteras claras, contratos explícitos y mínima dependencia acoplada.
+
+Principios de arquitectura obligatorios
+1. Domain-Driven Design
+Modelar el sistema por bounded contexts y no por tablas o pantallas.
+Dominios sugeridos:
+core: identidad, empresas, sucursales, usuarios, roles, configuración
+billing: membresías, contratos, facturación, pagos, cobranzas
+operations: agendas, clases, reservas, recursos físicos, mantenimiento
+training: planes, sesiones, ejercicios, métricas, fatiga, progresión
+engagement: chatbot, conversaciones, campañas, notificaciones, voz
+health: wearables, biometría, recovery, objetivos, wellness
+rewards: puntos, rachas, desafíos, niveles
+retail: catálogo, órdenes, stock, lockers, promociones
+crm: leads, pipeline, seguimiento comercial
+analytics: KPIs, predicción, modelos, tableros
+iot: dispositivos, gateways, telemetría, sincronización
+No mezclar reglas de negocio entre dominios.
+2. Arquitectura modular
+Preferir modular monolith bien estructurado o microservicios solo cuando el dominio, escala u operación lo justifique.
+Regla por defecto:
+Comenzar con modularidad fuerte.
+Separar en servicios independientes solo cuando haya una razón real: escalabilidad, despliegue independiente, cargas distintas, integraciones o requerimientos de seguridad.
+3. Event-driven architecture
+Usar eventos de dominio para desacoplar procesos.
+Ejemplos:
+MembershipActivated
+PaymentFailed
+BookingConfirmed
+NoShowDetected
+WorkoutCompleted
+NewPersonalRecord
+RecoveryRiskDetected
+LeadQualified
+LockerAssigned
+Todo evento debe tener:
+nombre consistente
+payload tipado
+timestamp
+correlation_id
+causation_id si aplica
+versionado
+4. AI-first, pero con control
+La IA puede:
+clasificar intención
+extraer entidades
+resumir conversaciones
+recomendar planes o acciones
+puntuar riesgo de churn / no-show / cobranza
+generar explicaciones
+detectar patrones
+La IA no debe:
+saltear permisos
+modificar dinero sin validación
+confirmar pagos no conciliados
+aprobar acciones irreversibles sin reglas claras
+inventar datos clínicos, financieros o contractuales
+5. Backend for Frontend cuando haga falta
+Si web, mobile, WhatsApp y pantallas requieren composiciones distintas, crear BFFs o capas adaptadoras. No contaminar el dominio con necesidades de rendering.
+
+Stack tecnológico obligatorio
+Backend
+Python
+Framework recomendado: FastAPI
+Validación: Pydantic
+ORM preferido: SQLAlchemy 2.x
+Procesos async y colas: Celery / Dramatiq / RQ / workers nativos según necesidad
+Integraciones con IA desacopladas en adapters/providers
+Base de datos
+PostgreSQL como base principal
+Extensiones a evaluar según necesidad:
+pgcrypto
+pg_trgm
+btree_gist
+vector si hay embeddings
+postgis si hay geolocalización
+timescaledb si la telemetría masiva realmente lo justifica
+Frontend
+Next.js
+TypeScript obligatorio
+App Router preferido
+Server Components cuando aporten valor
+Client Components solo cuando el caso lo requiera
+Formularios con validación tipada compartida cuando sea posible
+Infraestructura
+Docker / Docker Compose para desarrollo
+CI con lint, test y migraciones verificadas
+Entornos separados: local, dev, staging, prod
+Observabilidad desde el inicio
+
+Buenas prácticas específicas por tecnología
+Python / FastAPI
+Estructura
+La estructura del backend debe ser por dominio y con aislamiento interno completo. No centralizar infrastructure/ o interfaces/ a nivel global si eso mezcla contextos o genera acoplamiento accidental.
+Preferir una estructura como esta:
+backend/
+  app/
+    core/
+      domain/
+      infrastructure/
+      interfaces/
+    billing/
+      domain/
+      infrastructure/
+      interfaces/
+    operations/
+      domain/
+      infrastructure/
+      interfaces/
+    training/
+      domain/
+      infrastructure/
+      interfaces/
+    engagement/
+      domain/
+      infrastructure/
+      interfaces/
+    health/
+      domain/
+      infrastructure/
+      interfaces/
+    rewards/
+      domain/
+      infrastructure/
+      interfaces/
+    retail/
+      domain/
+      infrastructure/
+      interfaces/
+    crm/
+      domain/
+      infrastructure/
+      interfaces/
+    analytics/
+      domain/
+      infrastructure/
+      interfaces/
+    iot/
+      domain/
+      infrastructure/
+      interfaces/
+
+Objetivo de esta estructura:
+aislar completamente cada bounded context
+permitir cambios internos sin romper otros dominios
+facilitar que subagentes trabajen con contexto específico
+minimizar efectos colaterales entre módulos
+permitir evolución independiente hacia modular monolith o microservicios
+Regla: cada dominio debe poder evolucionar con el menor conocimiento posible del resto del sistema, salvo a través de contratos explícitos, eventos y interfaces bien definidas.
+Reglas
+Tipado estático en todo el código posible.
+Separar claramente:
+interfaces de entrada
+modelos y reglas de dominio
+puertos y contratos
+adapters de infraestructura
+DTOs / schemas externos
+No escribir lógica de negocio compleja en endpoints.
+No acceder directo a proveedores externos desde el dominio.
+Toda integración debe pasar por interfaces/adapters.
+Mantener DTOs separados de entidades de dominio.
+Usar idempotencia en operaciones sensibles.
+Diseñar handlers preparados para reintentos.
+No permitir dependencias laterales entre dominios sin contrato explícito.
+Si un dominio necesita datos de otro, resolverlo mediante eventos, interfaces o contratos de aplicación; nunca por acceso directo improvisado a clases, tablas o repositorios ajenos.
+Nunca hardcodear lógica, reglas, IDs, credenciales, endpoints, catálogos, estados ni configuraciones que deban vivir en base de datos, settings o contratos tipados.
+Nunca usar datos mock, fixtures falsas permanentes ni respuestas inventadas como reemplazo de integraciones reales, salvo en tests aislados y explícitos.
+Calidad
+ruff para lint
+black o formatter equivalente
+mypy o pyright para tipado
+tests unitarios + integración
+cobertura real en reglas críticas
+API
+Versionar endpoints (/api/v1/...)
+Contratos consistentes
+Paginación estándar
+Filtros explícitos
+Errores tipados y auditables
+OpenAPI mantenido automáticamente
+PostgreSQL
+Modelado
+Diseñar primero el dominio, después las tablas.
+Preferir claves UUID.
+Nombres consistentes y explícitos.
+Constraints reales, no validar todo solo en aplicación.
+Índices alineados con consultas reales.
+Fechas con zona horaria cuando aplique.
+Soft delete solo si hay motivo de negocio o auditoría.
+Multi-tenant
+Elegir una estrategia explícita y sostenerla de forma consistente.
+Recomendación inicial:
+empresa_id obligatoria en entidades de negocio.
+Aislamiento lógico fuerte.
+Row-level security o separación por esquema si el caso lo justifica.
+Nunca mezclar datos de empresas por comodidad del desarrollo.
+Migraciones
+Usar Alembic.
+Toda migración debe ser reproducible.
+Evitar cambios destructivos sin plan de rollback.
+Versionar semillas mínimas críticas.
+Rendimiento
+No usar N+1.
+Revisar EXPLAIN ANALYZE en consultas importantes.
+Crear índices compuestos cuando el patrón de consulta lo requiera.
+Telemetría cruda no debe ir al mismo diseño que transacciones de negocio sin pensar el volumen.
+Next.js / TypeScript
+Estructura por dominio
+El frontend debe seguir la misma filosofía de aislamiento por dominio que el backend.
+Ejemplo recomendado:
+frontend/
+  apps/
+    admin/
+      src/
+        domains/
+          core/
+          billing/
+          operations/
+          training/
+          engagement/
+          analytics/
+    member-portal/
+      src/
+        domains/
+          profile/
+          bookings/
+          workouts/
+          rewards/
+          store/
+
+Cada dominio de frontend debe contener solo lo que le pertenece, por ejemplo:
+páginas o features del dominio
+hooks del dominio
+schemas y tipos del dominio
+servicios cliente del dominio
+componentes de composición del dominio
+Regla: no crear carpetas globales caóticas donde todos los módulos mezclen componentes, hooks, actions y servicios sin frontera clara.
+Principios
+Priorizar UX clara, rápida y confiable.
+Diseño orientado a flujos de negocio, no solo a componentes sueltos.
+Mantener consistencia visual entre backoffice, portal del socio y vistas operativas.
+Reglas
+TypeScript obligatorio.
+No usar any salvo justificación documentada.
+Componentes pequeños y reutilizables.
+Server Actions solo cuando simplifiquen sin ocultar complejidad crítica.
+Manejo consistente de loading, empty, error y optimistic states.
+Accesibilidad básica obligatoria.
+Formularios con validación cliente + servidor.
+No hardcodear catálogos, opciones, datos de negocio, estados ni respuestas simuladas en componentes o páginas.
+No usar mocks como base del desarrollo funcional. El sistema debe integrarse con APIs, contratos y datos reales del dominio.
+Usar librerías modernas y consolidadas de componentes UI antes de crear componentes propios.
+No reinventar componentes ya resueltos por librerías maduras si cumplen el caso de uso.
+Si se necesita personalización, extender o componer sobre la librería elegida en lugar de reconstruir desde cero sin motivo.
+Estado y datos
+Mantener estado local cerca de donde se usa.
+Estado global solo si hay necesidad real.
+Cache y fetching con estrategia clara.
+No duplicar lógica del backend en el frontend.
+Autorización y visibilidad de acciones deben respetar permisos del backend.
+UI
+El panel enterprise debe priorizar lectura rápida y decisiones.
+Los flujos del socio deben minimizar fricción.
+Base recomendada de UI: shadcn/ui sobre Radix UI, o librería equivalente moderna, accesible y mantenida.
+Evitar bibliotecas antiguas, pesadas o con baja mantenibilidad si hay una alternativa más moderna y estable.
+Crear componentes propios solo cuando el caso de negocio no exista de forma razonable en la librería elegida o cuando la composición necesaria justifique una capa propia.
+En módulos con IA, siempre mostrar:
+recomendación
+fundamento resumido
+nivel de confianza si aplica
+posibilidad de revisión humana en casos sensibles
+Uso de IA en el sistema
+Regla general
+La IA es una capa de apoyo operacional y analítico, no el reemplazo de la lógica transaccional.
+Casos correctos para IA
+NLP para interpretar mensajes como:
+“reservame spinning mañana a la tarde”
+“hice 4 series de 12 con 10 kilos”
+“quiero congelar mi plan por viaje”
+Resumen de chats y handoff a humanos
+Clasificación de leads
+Predicción de churn
+Predicción de no-show
+Recomendación de rutina
+Recomendación nutricional orientativa
+Detección de patrones de uso
+Detección de anomalías operativas
+Visión computacional para técnica o conteo
+Casos donde la IA debe estar restringida
+Decisiones financieras finales
+Alta, baja o suspensión contractual irreversible
+Diagnóstico médico
+Indicaciones clínicas no validadas
+Modificaciones masivas de datos sin revisión
+Diseño técnico de IA
+Toda invocación a modelos debe quedar detrás de un provider interface.
+No acoplar el dominio a un proveedor específico.
+Guardar trazabilidad de prompts críticos, versión de modelo, costo, latency y resultado.
+Definir fallback cuando el modelo falle.
+Definir timeout y circuit breaker para integraciones AI.
+Separar claramente:
+prompt templates
+orchestration
+retrieval / context assembly
+post-processing estructurado
+Salidas estructuradas
+Siempre que una respuesta de IA alimente lógica de negocio, preferir JSON tipado y validado.
+RAG y conocimiento
+Si se usa RAG:
+priorizar fuentes internas verificadas
+versionar documentos
+registrar origen de contexto
+evitar respuestas sin grounding en procesos críticos
+Seguridad y cumplimiento
+Seguridad general
+Mínimo privilegio en todo.
+RBAC desde el inicio.
+Secretos fuera del código.
+Cifrado en tránsito y en reposo según criticidad.
+Logs sin datos sensibles.
+Rate limits en endpoints públicos y conversacionales.
+Idempotency keys en pagos, reservas y operaciones sensibles.
+Datos sensibles
+El sistema puede manejar información personal, biométrica y eventualmente de salud.
+Por lo tanto:
+aplicar minimización de datos
+no exponer información sensible en frontend ni logs
+separar dominios de salud del resto cuando corresponda
+documentar retención y borrado
+exigir consentimiento cuando aplique
+Auditoría
+Toda acción crítica debe poder responder:
+quién hizo la acción
+cuándo
+desde qué canal
+sobre qué entidad
+con qué datos previos y posteriores
+si intervino IA o no
+Observabilidad
+Implementar desde el inicio:
+logs estructurados
+métricas técnicas
+métricas de negocio
+tracing distribuido si hay varios servicios
+correlation_id por request
+Medir especialmente:
+latencia API
+errores por endpoint
+tasa de recuperación de pagos
+tasa de no-show
+churn previsto vs real
+uso por canal
+costo y latencia de IA
+Testing
+Obligatorio
+unit tests para reglas de negocio
+integration tests para repositorios y casos de uso
+contract tests para integraciones críticas
+e2e tests para flujos principales del frontend
+Flujos mínimos a cubrir
+alta de socio
+contratación de membresía
+cobro / fallo / reintento
+reserva / cancelación / lista de espera
+registro conversacional de entrenamiento
+recomendación IA con validación estructurada
+retiro de producto / locker
+acceso con credencial válida / inválida
+Principio
+No aprobar cambios importantes sin pruebas de regresión razonables.
+Convenciones de diseño de código
+Nombres de dominio claros y en lenguaje del negocio.
+Evitar clases o funciones “god object”.
+Preferir explicitud sobre magia.
+Comentarios solo cuando agregan contexto real.
+No introducir dependencias pesadas sin justificación.
+Mantener archivos manejables.
+Cada módulo debe exponer interfaces comprensibles por otro agente o desarrollador.
+Convenciones para prompts e instrucciones de agentes internos
+Cuando se cree un subagente o skill para este proyecto, debe:
+Entender el bounded context donde trabaja.
+No modificar contratos de otros dominios sin revisar impacto.
+Respetar permisos y auditoría.
+Proponer antes de ejecutar cambios grandes.
+Entregar resultados trazables y verificables.
+Diferenciar claramente:
+dato confirmado
+inferencia
+recomendación
+Nunca inventar integraciones, tablas ni endpoints inexistentes.
+Guía para decisiones de arquitectura
+Elegir modular monolith si:
+el producto está en etapa temprana
+el equipo es pequeño
+se necesita velocidad
+los dominios todavía están estabilizándose
+Separar microservicios si:
+existe necesidad real de escalado independiente
+hay integraciones de hardware o telemetría con carga separada
+hay requisitos regulatorios distintos
+los equipos trabajan autónomamente por dominio
+los tiempos de despliegue o fallos de un módulo no deben impactar a otros
+Usar IA síncrona si:
+la respuesta debe verse de inmediato
+el costo es razonable
+hay fallback claro
+Usar IA asíncrona si:
+se trata de scoring masivo
+análisis batch
+generación de reportes
+reentrenamiento
+visión computacional pesada
+Estructura sugerida del repositorio
+/AGENTS.md
+/docs/
+  vision/
+  architecture/
+  domains/
+  adr/
+/apps/
+  web-nextjs/
+  admin-nextjs/
+/services/
+  api-python/
+  workers-python/
+/packages/
+  shared-types/
+  ui/
+/infrastructure/
+  docker/
+  migrations/
+  observability/
+
+Si el repositorio crece, crear AGENTS.md más específicos por carpeta crítica, por ejemplo:
+/services/api-python/AGENTS.md
+/apps/web-nextjs/AGENTS.md
+/services/iot/AGENTS.md
+/services/analytics/AGENTS.md
+Los archivos más específicos deben complementar y refinar este documento, no contradecirlo sin motivo explícito.
+Definition of done para cambios relevantes
+No considerar un trabajo completo si falta alguno de estos puntos cuando aplique:
+código alineado al dominio
+tipos y validaciones correctas
+pruebas mínimas
+logs y manejo de errores
+migraciones o contrato de datos documentado
+impacto en seguridad revisado
+impacto en permisos revisado
+impacto UX revisado
+impacto IA evaluado en costo, trazabilidad y fallback
+Lo que el agente debe evitar
+Acoplar frontend directo a tablas.
+Mezclar lógica de negocio con lógica visual.
+Usar IA para tapar falta de modelado.
+Crear consultas SQL sin pensar índices ni volumen.
+Diseñar features sin multi-tenant desde el inicio.
+Romper contratos de API sin versionado.
+Introducir librerías de moda sin necesidad.
+Resolver procesos críticos con heurísticas opacas.
+Tomar decisiones clínicas o financieras sin control humano o reglas.
+Hardcodear configuraciones, datos de negocio o comportamientos que deban ser configurables.
+Usar mocks persistentes, datos de mentira o flujos simulados fuera del ámbito de testing.
+Crear componentes visuales desde cero cuando una librería moderna ya resuelve bien el problema.
+Compartir infraestructura o interfaces entre dominios de forma difusa al punto de romper el aislamiento arquitectónico.
+Instrucción final para cualquier agente que trabaje en GymIA
+Actuá como arquitecto y desarrollador senior de una plataforma fitness enterprise AI-native. Antes de implementar, entendé el dominio específico, identificá límites, validá impacto en multi-tenant, seguridad, auditoría y experiencia conversacional. Preferí soluciones simples, tipadas, testeables y evolutivas. La IA debe potenciar el producto, no volverlo opaco, frágil ni riesgoso.
+
+## Changelog Reciente
+
+- 2026-03-30: Backend consolidado en `backend/main_api` y `backend/facturacion_api`; `docker/` queda como infraestructura.
+- 2026-03-30: Frontend web migrado a DDD modular en `docker/html/app/` (Fase 2 de arquitectura frontend completada).
+- 2026-03-30: Fase 0 implementada (timeouts frontend, errores consistentes, `correlation_id`, `/api/v1/health`).
+- 2026-03-30: Fase 1 implementada (permisos admin/cliente, idempotencia en pagos/reservas, sesiones con cupos y waitlist, freeze/reactivate de suscripción).
+- 2026-03-30: Reservas públicas conectadas a clases creadas en Administración > Horarios.

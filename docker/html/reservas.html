@@ -34,6 +34,8 @@
         .spots.low { color: #e74c3c; font-weight: 600; }
         .btn-reserve { background: var(--secondary); color: #fff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px; transition: opacity 0.2s; }
         .btn-reserve:hover { opacity: 0.9; }
+        .btn-reserve.waitlist { background: #e67e22; }
+        .btn-reserve.waitlist:hover { opacity: 0.95; }
         .btn-reserve:disabled { background: #ccc; cursor: not-allowed; }
         .modal { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; }
         .modal.active { display: flex; }
@@ -54,8 +56,13 @@
 </head>
 <body>
     <header class="header">
-        <h1 id="gym-name">GymIA</h1>
-        <p id="gym-contact">📍 Av. Libertador 1234, Buenos Aires | 📞 +54 11 1234-5678</p>
+        <div style="display:flex; align-items:center; gap:16px;">
+            <img id="gym-logo" src="" alt="Logo" style="display:none; max-width:80px; max-height:80px; border-radius:12px;">
+            <div>
+                <h1 id="gym-name">GymIA</h1>
+                <p id="gym-contact">📍 Av. Libertador 1234, Buenos Aires | 📞 +54 11 1234-5678</p>
+            </div>
+        </div>
     </header>
 
     <div class="container">
@@ -105,112 +112,6 @@
         <p>© 2026 <span id="footer-gym-name">GymIA</span> - Todos los derechos reservados</p>
     </footer>
 
-    <script>
-        let selectedClass = null;
-        let classesData = null;
-
-        async function loadGymData() {
-            try {
-                const settings = await fetch('/api/gym/settings').then(r => r.json());
-                document.getElementById('gym-name').textContent = settings.gym_name || 'Mi Gimnasio';
-                document.getElementById('footer-gym-name').textContent = settings.gym_name || 'Mi Gimnasio';
-                document.getElementById('gym-contact').textContent = `${settings.address || ''} | ${settings.phone || ''}`;
-                
-                if (settings.primary_color) document.documentElement.style.setProperty('--primary', settings.primary_color);
-                if (settings.secondary_color) document.documentElement.style.setProperty('--secondary', settings.secondary_color);
-                
-                classesData = await fetch('/api/gym/classes').then(r => r.json());
-                renderClasses();
-            } catch (error) {
-                document.getElementById('classes-container').innerHTML = '<p style="text-align:center; color:red; padding:40px;">Error al cargar datos del gimnasio</p>';
-            }
-        }
-
-        function renderClasses() {
-            const container = document.getElementById('classes-container');
-            const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-            const today = new Date().getDay();
-            
-            let html = '';
-            classesData?.classes?.forEach(dayData => {
-                const dayName = days[dayData.day];
-                const isToday = dayData.day === today;
-                
-                html += `
-                    <div class="day-card">
-                        <div class="day-header" style="${isToday ? 'background:var(--secondary)' : ''}">
-                            ${dayName}${isToday ? ' (Hoy)' : ''}
-                        </div>
-                        ${dayData.classes.map(c => `
-                            <div class="class-item">
-                                <div class="class-info">
-                                    <div class="class-time">${c.time}</div>
-                                    <div class="class-details">
-                                        <h4>${c.type}</h4>
-                                        <p>${c.instructor} · ${c.duration} min</p>
-                                        <span class="spots ${c.available < 5 ? 'low' : 'available'}">${c.available} lugares disponibles de ${c.spots}</span>
-                                    </div>
-                                </div>
-                                <button class="btn-reserve" onclick="openModal('${c.type}', '${dayName}', '${c.time}', '${c.instructor}', ${c.available})" ${c.available === 0 ? 'disabled' : ''}>
-                                    ${c.available === 0 ? 'Completo' : 'Reservar'}
-                                </button>
-                            </div>
-                        `).join('')}
-                    </div>
-                `;
-            });
-            
-            container.innerHTML = html || '<p style="text-align:center; color:var(--text-muted); padding:40px;">No hay clases programadas</p>';
-        }
-
-        function openModal(type, day, time, instructor, available) {
-            selectedClass = { type, day, time, instructor, available };
-            document.getElementById('modal-class-name').textContent = type;
-            document.getElementById('modal-class-info').textContent = `${day} ${time} - ${instructor}`;
-            document.getElementById('booking-form').style.display = 'block';
-            document.getElementById('success-message').classList.remove('show');
-            document.getElementById('booking-modal').classList.add('active');
-            document.getElementById('client-name').value = '';
-            document.getElementById('client-email').value = '';
-            document.getElementById('client-phone').value = '';
-        }
-
-        function closeModal() {
-            document.getElementById('booking-modal').classList.remove('active');
-        }
-
-        async function submitBooking(e) {
-            e.preventDefault();
-            
-            const data = {
-                class_type: selectedClass.type,
-                day: selectedClass.day,
-                time: selectedClass.time,
-                client_name: document.getElementById('client-name').value,
-                client_email: document.getElementById('client-email').value,
-                client_phone: document.getElementById('client-phone').value
-            };
-            
-            try {
-                const result = await fetch('/api/gym/classes/book', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
-                }).then(r => r.json());
-                
-                if (result.success) {
-                    document.getElementById('booking-form').style.display = 'none';
-                    document.getElementById('success-details').textContent = result.message;
-                    document.getElementById('success-message').classList.add('show');
-                } else {
-                    alert(result.error || 'Error al realizar la reserva');
-                }
-            } catch (error) {
-                alert('Error de conexión');
-            }
-        }
-
-        loadGymData();
-    </script>
+    <script type="module" src="app/domains/operations/bookings/public-bookings-page.js"></script>
 </body>
 </html>

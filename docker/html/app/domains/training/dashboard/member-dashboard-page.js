@@ -1,0 +1,105 @@
+import { clearSession, getToken, requireSession } from '../../../core/auth/session.js';
+import { apiCall } from '../../../infrastructure/http/api-client.js';
+import { createGymSidebarHandlers } from '../../core/tenant/gym-sidebar.js';
+import { createUserContextHandlers } from '../../core/auth/user-context.js';
+import { createGymiaChatHandlers } from '../../engagement/gymia-chat/chat-service.js';
+import { createAdminPanelsHandlers } from '../../admin/management/admin-panels.js';
+import { createTrainingSectionHandlers } from '../member/training-sections.js';
+import { createProfileSectionHandlers } from '../../core/profile/profile-section.js';
+import { createBillingSectionHandlers } from '../../billing/member/billing-section.js';
+import { createGymConfigSectionHandlers } from '../../core/tenant/gym-config-section.js';
+import { buildMenu } from '../../../shell/menu-shell.js';
+import { registerWindowActions } from '../../../shell/window-actions.js';
+import { createDashboardRouter } from '../../../router/dashboard-router.js';
+import { APP_EVENTS } from '../../../core/events/event-types.js';
+
+const API_URL = '/api';
+
+function formatDate(dateStr) {
+    const date = new Date(dateStr);
+    return date.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+export function initMemberDashboardPage({ eventBus }) {
+    const { loadGymSidebarConfig } = createGymSidebarHandlers({ apiCall });
+    const { sendToGymIA } = createGymiaChatHandlers({ apiBasePath: API_URL, eventBus });
+    const {
+        loadAdminDashboard,
+        loadAdminUsers,
+        loadAdminInvoices,
+        loadAdminSchedules,
+    } = createAdminPanelsHandlers({ apiCall, formatDate });
+
+    const {
+        loadDashboard,
+        loadRutinas,
+        loadTurnos,
+        loadProgreso,
+        generarQR,
+    } = createTrainingSectionHandlers({ apiCall, formatDate });
+
+    let userContext;
+    const { loadPerfil } = createProfileSectionHandlers({
+        apiCall,
+        formatDate,
+        eventBus,
+        onProfileUpdated: () => userContext?.loadUserProfile(),
+    });
+    const { loadFacturacion } = createBillingSectionHandlers({ apiCall, formatDate });
+    const {
+        handleLogoUpload,
+        copyBookingUrl,
+        loadGymConfig,
+    } = createGymConfigSectionHandlers({
+        apiCall,
+        apiBasePath: API_URL,
+        getToken,
+        eventBus,
+    });
+    userContext = createUserContextHandlers({
+        apiCall,
+        buildMenu,
+        clearSession,
+        eventBus,
+    });
+
+    async function loadDashboardPage() {
+        await loadGymSidebarConfig();
+        await loadDashboard();
+    }
+
+    const showPage = createDashboardRouter({
+        loadDashboardPage,
+        loadFacturacion,
+        loadAdminDashboard,
+        loadAdminUsers,
+        loadAdminInvoices,
+        loadAdminSchedules,
+        loadGymConfig,
+        loadRutinas,
+        loadTurnos,
+        loadProgreso,
+        loadPerfil,
+        getCurrentUserRole: userContext.getCurrentUserRole,
+        eventBus,
+    });
+
+    registerWindowActions({
+        showPage,
+        logout: userContext.logout,
+        sendToGymIA,
+        generarQR,
+        copyBookingUrl,
+        handleLogoUpload,
+    });
+
+    eventBus?.on(APP_EVENTS.TENANT_CONFIG_UPDATED, () => {
+        loadGymSidebarConfig();
+    });
+
+    if (!requireSession('index.html')) { return; }
+    userContext.loadUserProfile();
+    loadDashboardPage();
+    const today = new Date();
+    document.getElementById('current-date').textContent = '📅 ' + today.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}

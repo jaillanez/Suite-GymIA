@@ -14,15 +14,14 @@ Gymia/
 │   ├── .env
 │   └── nginx/
 │       └── nginx.conf
-├── api/
-│   ├── Dockerfile
-│   └── ...
-└── ...
-
-gymia.facturacion/
-├── api/
-│   ├── Dockerfile
-│   └── ...
+├── backend/
+│   ├── main_api/
+│   │   ├── Dockerfile
+│   │   └── ...
+│   ├── facturacion_api/
+│   │   ├── Dockerfile
+│   │   └── ...
+│   └── AGENT.md
 └── ...
 ```
 
@@ -110,12 +109,12 @@ Para desarrollo local (sin Docker):
 
 ```bash
 # API Principal
-cd ~/Projects/Gymia/api
+cd ~/Projects/Gymia/backend/main_api
 pip install -r requirements.txt
 python app.py
 
 # API Facturación
-cd ~/Projects/gymia.facturacion/api
+cd ~/Projects/Gymia/backend/facturacion_api
 pip install -r requirements.txt
 python app.py
 ```
