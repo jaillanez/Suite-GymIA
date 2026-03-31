@@ -94,14 +94,40 @@ export function initMemberDashboardPage({ eventBus }) {
         handleLogoUpload,
     });
 
+    function getInitialPageFromQuery() {
+        const params = new URLSearchParams(window.location.search);
+        const requestedPage = params.get('page');
+        const allowedPages = new Set(['dashboard', 'gymia', 'turnos', 'perfil']);
+        return allowedPages.has(requestedPage) ? requestedPage : 'dashboard';
+    }
+
+    function getMenuItemForPage(page) {
+        return document.querySelector(`.nav-item[onclick*="showPage('${page}'"]`);
+    }
+
+    async function bootstrapDashboard() {
+        if (!requireSession('index.html')) {
+            return;
+        }
+
+        await userContext.loadUserProfile();
+        await loadGymSidebarConfig();
+
+        const initialPage = getInitialPageFromQuery();
+        if (initialPage === 'dashboard') {
+            await loadDashboard();
+            eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page: 'dashboard' });
+        } else {
+            showPage(initialPage, getMenuItemForPage(initialPage));
+        }
+
+        const today = new Date();
+        document.getElementById('current-date').textContent = '📅 ' + today.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    }
+
     eventBus?.on(APP_EVENTS.TENANT_CONFIG_UPDATED, () => {
         loadGymSidebarConfig();
     });
 
-    if (!requireSession('index.html')) { return; }
-    userContext.loadUserProfile();
-    loadDashboardPage();
-    eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page: 'dashboard' });
-    const today = new Date();
-    document.getElementById('current-date').textContent = '📅 ' + today.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    bootstrapDashboard();
 }

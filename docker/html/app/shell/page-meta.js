@@ -13,6 +13,6 @@ export const PAGE_META = {
   'admin-dashboard': { title: 'Panel', accent: 'Admin' },
   'admin-users': { title: 'Clientes', accent: 'Admin' },
   'admin-invoices': { title: 'Facturas', accent: 'Admin' },
-  'admin-schedules': { title: 'Horarios', accent: 'Admin' },
+  'admin-schedules': { title: 'Configuración de clases', accent: 'Admin' },
   'admin-gym-config': { title: 'Gimnasio', accent: 'Configuración' },
 };

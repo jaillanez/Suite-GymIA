@@ -286,6 +286,7 @@ class ClassSession(db.Model):
     room = db.Column(db.String(50), nullable=False)
     capacity = db.Column(db.Integer, nullable=False, default=15)
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -314,6 +315,8 @@ class PublicClassBooking(db.Model):
     client_email = db.Column(db.String(120), nullable=False)
     client_phone = db.Column(db.String(50), nullable=True)
     status = db.Column(db.String(20), nullable=False, default='confirmed')
+    waitlist_position = db.Column(db.Integer, nullable=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -336,6 +339,86 @@ def ensure_schema_updates():
     if 'gym_settings_id' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN gym_settings_id INTEGER'))
         db.session.commit()
+
+    class_session_columns = {col['name'] for col in inspector.get_columns('class_sessions')}
+    if 'gym_settings_id' not in class_session_columns:
+        db.session.execute(text('ALTER TABLE class_sessions ADD COLUMN gym_settings_id INTEGER'))
+        db.session.commit()
+
+    public_booking_columns = {col['name'] for col in inspector.get_columns('public_class_bookings')}
+    if 'waitlist_position' not in public_booking_columns:
+        db.session.execute(text('ALTER TABLE public_class_bookings ADD COLUMN waitlist_position INTEGER'))
+        db.session.commit()
+    if 'gym_settings_id' not in public_booking_columns:
+        db.session.execute(text('ALTER TABLE public_class_bookings ADD COLUMN gym_settings_id INTEGER'))
+        db.session.commit()
+
+    db.session.execute(text('''
+        UPDATE class_sessions cs
+        SET gym_settings_id = gs.id
+        FROM gym_settings gs
+        WHERE cs.gym_settings_id IS NULL AND gs.admin_id = cs.created_by
+    '''))
+    db.session.execute(text('''
+        UPDATE public_class_bookings pb
+        SET gym_settings_id = cs.gym_settings_id
+        FROM class_sessions cs
+        WHERE pb.gym_settings_id IS NULL
+          AND pb.session_id IS NOT NULL
+          AND pb.session_id = cs.id
+    '''))
+    db.session.commit()
+
+
+def get_gym_settings_for_user(user):
+    if not user:
+        return None
+    if user.role == 'admin':
+        settings = GymSettings.query.filter_by(admin_id=user.id).first()
+        if settings:
+            return settings
+    if user.gym_settings_id:
+        return GymSettings.query.get(user.gym_settings_id)
+    return None
+
+
+def get_gym_settings_for_subdomain(subdomain):
+    if not subdomain:
+        return None
+    return GymSettings.query.filter_by(gym_subdomain=subdomain).first()
+
+
+def resequence_public_waitlist(session_id):
+    waiting = PublicClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(PublicClassBooking.waitlist_position.asc(), PublicClassBooking.created_at.asc()).all()
+    for index, item in enumerate(waiting, start=1):
+        item.waitlist_position = index
+
+
+def promote_next_waitlist_for_session(session_id):
+    class_next = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position.asc(), ClassBooking.created_at.asc()).first()
+    public_next = PublicClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(PublicClassBooking.waitlist_position.asc(), PublicClassBooking.created_at.asc()).first()
+
+    if not class_next and not public_next:
+        return None
+
+    promote_public = False
+    if public_next and not class_next:
+        promote_public = True
+    elif public_next and class_next and public_next.created_at <= class_next.created_at:
+        promote_public = True
+
+    if promote_public:
+        public_next.status = 'confirmed'
+        public_next.waitlist_position = None
+        resequence_public_waitlist(session_id)
+        return {'type': 'public', 'id': public_next.id}
+
+    class_next.status = 'confirmed'
+    class_next.waitlist_position = None
+    remaining = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position.asc()).all()
+    for index, wait_item in enumerate(remaining, start=1):
+        wait_item.waitlist_position = index
+    return {'type': 'member', 'id': class_next.id}
 
 
 with app.app_context():
@@ -363,19 +446,43 @@ def health_check_v1():
 
 @app.route('/api/auth/register', methods=['POST'])
 def register():
-    data = request.json
-    
-    if User.query.filter_by(email=data.get('email')).first():
+    data = request.json or {}
+
+    email = (data.get('email') or '').strip().lower()
+    password = data.get('password') or ''
+    name = (data.get('name') or '').strip()
+    last_name = (data.get('last_name') or '').strip() or None
+
+    if not email or not password or not name:
+        return build_error_response('Nombre, email y contraseña son obligatorios', 400, 'validation_error')
+
+    gym_settings = None
+    gym_settings_id = data.get('gym_settings_id')
+    gym_subdomain = (data.get('gym_subdomain') or '').strip().lower()
+
+    if gym_settings_id is not None:
+        try:
+            gym_settings = GymSettings.query.get(int(gym_settings_id))
+        except (TypeError, ValueError):
+            gym_settings = None
+    elif gym_subdomain:
+        gym_settings = get_gym_settings_for_subdomain(gym_subdomain)
+
+    if not gym_settings:
+        return build_error_response('Seleccioná un gimnasio válido para registrarte', 400, 'validation_error')
+
+    if User.query.filter_by(email=email).first():
         return jsonify({'error': 'El email ya está registrado'}), 400
-    
-    initials = ''.join([n[0] for n in data.get('name', 'U').split()])[:2].upper()
+
+    initials = ''.join([n[0] for n in name.split()])[:2].upper() or 'U'
     
     user = User(
-        email=data.get('email'),
-        password=bcrypt.generate_password_hash(data.get('password')).decode('utf-8'),
-        name=data.get('name'),
-        last_name=data.get('last_name'),
-        avatar_initials=initials
+        email=email,
+        password=bcrypt.generate_password_hash(password).decode('utf-8'),
+        name=name,
+        last_name=last_name,
+        avatar_initials=initials,
+        gym_settings_id=gym_settings.id,
     )
     
     db.session.add(user)
@@ -395,9 +502,29 @@ def register():
             'id': user.id,
             'email': user.email,
             'name': user.name,
-            'avatar_initials': user.avatar_initials
+            'avatar_initials': user.avatar_initials,
+            'gym_settings_id': user.gym_settings_id,
+            'gym_name': gym_settings.gym_name,
+            'gym_subdomain': gym_settings.gym_subdomain,
         }
     }), 201
+
+
+@app.route('/api/auth/gyms', methods=['GET'])
+@app.route('/api/gym/public-list', methods=['GET'])
+def get_public_gym_list():
+    gyms = GymSettings.query.order_by(GymSettings.gym_name.asc()).all()
+    return jsonify({
+        'gyms': [
+            {
+                'id': gym.id,
+                'gym_name': gym.gym_name or 'Mi Gimnasio',
+                'gym_subdomain': gym.gym_subdomain,
+            }
+            for gym in gyms
+            if gym.gym_subdomain
+        ]
+    })
 
 
 @app.route('/api/auth/login', methods=['POST'])
@@ -756,22 +883,93 @@ def log_progress():
 @app.route('/api/schedules', methods=['GET'])
 @jwt_required()
 def get_schedules():
-    user_id = int(get_jwt_identity())
-    
-    schedules = Schedule.query.filter(
-        Schedule.user_id == user_id,
-        Schedule.date >= datetime.now()
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+
+    now_local = datetime.now()
+    now_utc = datetime.utcnow()
+
+    schedules = []
+
+    legacy_schedules = Schedule.query.filter(
+        Schedule.user_id == user.id,
+        Schedule.date >= now_local
     ).order_by(Schedule.date).all()
-    
+
+    for schedule in legacy_schedules:
+        schedules.append({
+            'id': schedule.id,
+            'class_type': schedule.class_type,
+            'instructor': schedule.instructor,
+            'date': schedule.date.isoformat() if schedule.date else None,
+            'room': schedule.room,
+            'status': schedule.status,
+            '_key': f'legacy:{schedule.id}',
+            '_priority': 0,
+        })
+
+    member_bookings = db.session.query(ClassBooking, ClassSession).join(
+        ClassSession, ClassBooking.session_id == ClassSession.id
+    ).filter(
+        ClassBooking.user_id == user.id,
+        ClassSession.starts_at >= now_utc,
+        ClassBooking.status.in_(['confirmed', 'waitlist'])
+    ).all()
+
+    for booking, session in member_bookings:
+        rank = 2 if booking.status == 'confirmed' else 1
+        schedules.append({
+            'id': booking.id,
+            'class_type': session.class_type,
+            'instructor': session.instructor,
+            'date': session.starts_at.isoformat() if session.starts_at else None,
+            'room': session.room,
+            'status': booking.status,
+            '_key': f'session:{session.id}',
+            '_priority': rank,
+        })
+
+    public_bookings = db.session.query(PublicClassBooking, ClassSession).join(
+        ClassSession, PublicClassBooking.session_id == ClassSession.id
+    ).filter(
+        PublicClassBooking.client_email == user.email,
+        ClassSession.starts_at >= now_utc,
+        PublicClassBooking.status.in_(['confirmed', 'waitlist'])
+    ).all()
+
+    for booking, session in public_bookings:
+        rank = 1 if booking.status == 'confirmed' else 0
+        schedules.append({
+            'id': booking.id,
+            'class_type': session.class_type,
+            'instructor': session.instructor,
+            'date': session.starts_at.isoformat() if session.starts_at else None,
+            'room': session.room,
+            'status': booking.status,
+            '_key': f'session:{session.id}',
+            '_priority': rank,
+        })
+
+    deduped = {}
+    for schedule in schedules:
+        key = schedule.get('_key')
+        existing = deduped.get(key)
+        if not existing or schedule.get('_priority', 0) > existing.get('_priority', 0):
+            deduped[key] = schedule
+
+    normalized = list(deduped.values())
+    normalized.sort(key=lambda item: item.get('date') or '')
+
     return jsonify({
         'schedules': [{
-            'id': s.id,
-            'class_type': s.class_type,
-            'instructor': s.instructor,
-            'date': s.date.isoformat() if s.date else None,
-            'room': s.room,
-            'status': s.status
-        } for s in schedules]
+            'id': item.get('id'),
+            'class_type': item.get('class_type'),
+            'instructor': item.get('instructor'),
+            'date': item.get('date'),
+            'room': item.get('room'),
+            'status': item.get('status'),
+        } for item in normalized]
     })
 
 
@@ -863,6 +1061,10 @@ def create_class_session():
     if forbidden:
         return forbidden
 
+    gym_settings = get_gym_settings_for_user(user)
+    if not gym_settings:
+        return build_error_response('No se encontró configuración de gimnasio para el admin', 400, 'validation_error')
+
     data = request.json or {}
     starts_at = parse_iso_datetime(data.get('starts_at'))
     capacity = data.get('capacity', 15)
@@ -880,6 +1082,7 @@ def create_class_session():
         room=data.get('room'),
         capacity=capacity,
         created_by=user.id,
+        gym_settings_id=gym_settings.id,
     )
     db.session.add(session)
     db.session.commit()
@@ -903,12 +1106,21 @@ def create_class_session():
 @jwt_required()
 def list_class_sessions():
     limit = request.args.get('limit', 50, type=int)
-    sessions = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow()).order_by(ClassSession.starts_at).limit(limit).all()
+    user = get_authenticated_user()
+    gym_settings = get_gym_settings_for_user(user)
+
+    query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
+    if gym_settings:
+        query = query.filter(ClassSession.gym_settings_id == gym_settings.id)
+
+    sessions = query.order_by(ClassSession.starts_at).limit(limit).all()
 
     payload = []
     for session in sessions:
         confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
-        waitlist_count = ClassBooking.query.filter_by(session_id=session.id, status='waitlist').count()
+        member_waitlist_count = ClassBooking.query.filter_by(session_id=session.id, status='waitlist').count()
+        public_confirmed_count = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
+        public_waitlist_count = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count()
         payload.append({
             'id': session.id,
             'class_type': session.class_type,
@@ -916,11 +1128,105 @@ def list_class_sessions():
             'starts_at': session.starts_at.isoformat(),
             'room': session.room,
             'capacity': session.capacity,
-            'spots_available': max(session.capacity - confirmed_count, 0),
-            'waitlist_count': waitlist_count,
+            'spots_available': max(session.capacity - confirmed_count - public_confirmed_count, 0),
+            'waitlist_count': member_waitlist_count + public_waitlist_count,
         })
 
     return jsonify({'sessions': payload})
+
+
+@app.route('/api/v1/operations/class-sessions/<int:session_id>', methods=['PUT'])
+@jwt_required()
+def update_class_session(session_id):
+    user, forbidden = get_role_or_403({'admin'})
+    if forbidden:
+        return forbidden
+
+    session = ClassSession.query.get(session_id)
+    if not session:
+        return build_error_response('Clase no encontrada', 404, 'not_found')
+
+    gym_settings = get_gym_settings_for_user(user)
+    if gym_settings and session.gym_settings_id and session.gym_settings_id != gym_settings.id:
+        return build_error_response('No podés editar una clase de otro gimnasio', 403, 'forbidden')
+
+    data = request.json or {}
+    starts_at = parse_iso_datetime(data.get('starts_at'))
+    capacity = data.get('capacity')
+
+    if not data.get('class_type') or not data.get('instructor') or not starts_at or not data.get('room'):
+        return build_error_response('Datos incompletos para editar la clase', 400, 'validation_error')
+
+    if not isinstance(capacity, int) or capacity <= 0:
+        return build_error_response('Capacidad inválida', 400, 'validation_error')
+
+    confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
+    public_confirmed = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
+    total_confirmed = confirmed_count + public_confirmed
+    if capacity < total_confirmed:
+        return build_error_response('La capacidad no puede ser menor a las reservas confirmadas actuales', 400, 'validation_error')
+
+    session.class_type = data.get('class_type')
+    session.instructor = data.get('instructor')
+    session.starts_at = starts_at
+    session.room = data.get('room')
+    session.capacity = capacity
+    if not session.gym_settings_id and gym_settings:
+        session.gym_settings_id = gym_settings.id
+
+    db.session.commit()
+    create_audit_log('class_session_updated', 'class_session', session.id, actor_user_id=user.id)
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'session': {
+            'id': session.id,
+            'class_type': session.class_type,
+            'instructor': session.instructor,
+            'starts_at': session.starts_at.isoformat(),
+            'room': session.room,
+            'capacity': session.capacity,
+        }
+    })
+
+
+@app.route('/api/v1/operations/class-sessions/<int:session_id>', methods=['DELETE'])
+@jwt_required()
+def delete_class_session(session_id):
+    user, forbidden = get_role_or_403({'admin'})
+    if forbidden:
+        return forbidden
+
+    session = ClassSession.query.get(session_id)
+    if not session:
+        return build_error_response('Clase no encontrada', 404, 'not_found')
+
+    gym_settings = get_gym_settings_for_user(user)
+    if gym_settings and session.gym_settings_id and session.gym_settings_id != gym_settings.id:
+        return build_error_response('No podés eliminar una clase de otro gimnasio', 403, 'forbidden')
+
+    member_deleted = ClassBooking.query.filter_by(session_id=session.id).delete(synchronize_session=False)
+    public_deleted = PublicClassBooking.query.filter_by(session_id=session.id).delete(synchronize_session=False)
+
+    db.session.delete(session)
+    db.session.commit()
+    create_audit_log(
+        'class_session_deleted',
+        'class_session',
+        session_id,
+        actor_user_id=user.id,
+        detail=f'forced=true;member_bookings_deleted={member_deleted};public_bookings_deleted={public_deleted}',
+    )
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'deleted': {
+            'class_session_id': session_id,
+            'member_bookings': member_deleted,
+            'public_bookings': public_deleted,
+        },
+    })
 
 
 @app.route('/api/v1/operations/class-sessions/<int:session_id>/book', methods=['POST'])
@@ -937,6 +1243,10 @@ def book_class_session_v1(session_id):
     session = ClassSession.query.get(session_id)
     if not session:
         return build_error_response('Clase no encontrada', 404, 'not_found')
+
+    user_gym = get_gym_settings_for_user(user)
+    if user_gym and session.gym_settings_id and session.gym_settings_id != user_gym.id:
+        return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
 
     existing = ClassBooking.query.filter_by(session_id=session_id, user_id=user.id).first()
     if existing:
@@ -999,13 +1309,7 @@ def cancel_class_session_booking_v1(session_id):
     db.session.delete(booking)
 
     if was_confirmed:
-        next_waitlist = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position).first()
-        if next_waitlist:
-            next_waitlist.status = 'confirmed'
-            next_waitlist.waitlist_position = None
-            remaining = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position).all()
-            for index, wait_item in enumerate(remaining, start=1):
-                wait_item.waitlist_position = index
+        promote_next_waitlist_for_session(session_id)
 
     create_audit_log('class_session_booking_cancelled', 'class_booking', actor_user_id=user.id, detail=f'session_id={session_id}')
     db.session.commit()
@@ -1321,11 +1625,16 @@ def webhook_mercadopago():
 @app.route('/api/admin/users', methods=['GET'])
 @jwt_required()
 def get_all_users():
-    _user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403()
     if forbidden:
         return forbidden
-    
-    users = User.query.all()
+
+    gym_settings = get_gym_settings_for_user(admin_user)
+    user_query = User.query
+    if gym_settings:
+        user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
+
+    users = user_query.all()
     gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
     return jsonify({
         'users': [{
@@ -1346,11 +1655,16 @@ def get_all_users():
 @app.route('/api/v1/admin/gyms', methods=['GET'])
 @jwt_required()
 def list_gyms_for_admin_assignment():
-    _user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403()
     if forbidden:
         return forbidden
 
-    gyms = GymSettings.query.order_by(GymSettings.gym_name.asc()).all()
+    gym_settings = get_gym_settings_for_user(user)
+    if gym_settings:
+        gyms = [gym_settings]
+    else:
+        gyms = GymSettings.query.order_by(GymSettings.gym_name.asc()).all()
+
     return jsonify({
         'gyms': [
             {
@@ -1393,6 +1707,10 @@ def create_user_as_admin():
     if not gym_settings:
         return build_error_response('Gimnasio no encontrado', 404, 'not_found')
 
+    admin_gym = get_gym_settings_for_user(admin_user)
+    if admin_gym and gym_settings.id != admin_gym.id:
+        return build_error_response('No podés crear usuarios en otro gimnasio', 403, 'forbidden')
+
     initials = ''.join([n[0] for n in name.split()])[:2].upper() or 'U'
     user = User(
         email=email,
@@ -1430,17 +1748,28 @@ def create_user_as_admin():
 @app.route('/api/admin/dashboard', methods=['GET'])
 @jwt_required()
 def get_admin_dashboard():
-    _user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403()
     if forbidden:
         return forbidden
-    
-    total_users = User.query.count()
-    active_users = User.query.filter_by(plan_status='active').count()
-    total_invoices = Invoice.query.count()
-    total_revenue = sum(inv.amount or 0 for inv in Invoice.query.filter_by(status='paid').all())
+
+    gym_settings = get_gym_settings_for_user(user)
+
+    user_query = User.query
+    if gym_settings:
+        user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
+
+    total_users = user_query.count()
+    active_users = user_query.filter(User.plan_status == 'active').count()
+
+    invoice_query = db.session.query(Invoice).join(User, Invoice.user_id == User.id)
+    if gym_settings:
+        invoice_query = invoice_query.filter(User.gym_settings_id == gym_settings.id)
+
+    total_invoices = invoice_query.count()
+    total_revenue = sum(inv.amount or 0 for inv in invoice_query.filter(Invoice.status == 'paid').all())
     total_routines = Routine.query.count()
-    
-    recent_users = User.query.order_by(User.created_at.desc()).limit(5).all()
+
+    recent_users = user_query.order_by(User.created_at.desc()).limit(5).all()
     
     return jsonify({
         'stats': {
@@ -1463,11 +1792,17 @@ def get_admin_dashboard():
 @app.route('/api/admin/invoices', methods=['GET'])
 @jwt_required()
 def get_all_invoices():
-    _user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403()
     if forbidden:
         return forbidden
-    
-    invoices = Invoice.query.order_by(Invoice.date.desc()).all()
+
+    gym_settings = get_gym_settings_for_user(user)
+
+    invoice_query = db.session.query(Invoice).join(User, Invoice.user_id == User.id)
+    if gym_settings:
+        invoice_query = invoice_query.filter(User.gym_settings_id == gym_settings.id)
+
+    invoices = invoice_query.order_by(Invoice.date.desc()).all()
     return jsonify({
         'invoices': [{
             'id': inv.id,
@@ -1485,53 +1820,55 @@ def get_all_invoices():
 @app.route('/api/admin/schedules-config', methods=['GET'])
 @jwt_required()
 def get_schedules_config():
-    _user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403()
     if forbidden:
         return forbidden
-    
+
+    gym_settings = get_gym_settings_for_user(user)
+    query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
+    if gym_settings:
+        query = query.filter(ClassSession.gym_settings_id == gym_settings.id)
+    sessions = query.order_by(ClassSession.starts_at.asc()).all()
+
+    rooms_map = {}
+    class_types_map = {}
+    day_names = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
+    schedule_map = {idx: {'day': idx, 'name': day_names[idx], 'classes': []} for idx in range(7)}
+
+    for session in sessions:
+        room_key = (session.room or '').strip() or 'sala'
+        if room_key not in rooms_map:
+            rooms_map[room_key] = {
+                'id': room_key.lower().replace(' ', '_'),
+                'name': room_key,
+                'capacity': session.capacity or 0,
+            }
+        elif (session.capacity or 0) > rooms_map[room_key]['capacity']:
+            rooms_map[room_key]['capacity'] = session.capacity or 0
+
+        class_key = (session.class_type or '').strip() or 'clase'
+        if class_key not in class_types_map:
+            class_types_map[class_key] = {
+                'id': class_key.lower().replace(' ', '_'),
+                'name': class_key,
+                'duration': 60,
+            }
+
+        weekday_js = (session.starts_at.weekday() + 1) % 7
+        schedule_map[weekday_js]['classes'].append({
+            'time': session.starts_at.strftime('%H:%M'),
+            'type': class_types_map[class_key]['id'],
+            'room': rooms_map[room_key]['id'],
+            'instructor': session.instructor,
+        })
+
+    for day_entry in schedule_map.values():
+        day_entry['classes'].sort(key=lambda c: c['time'])
+
     return jsonify({
-        'rooms': [
-            {'id': 'sala_a', 'name': 'Sala A', 'capacity': 20},
-            {'id': 'sala_b', 'name': 'Sala B', 'capacity': 15},
-            {'id': 'sala_c', 'name': 'Sala C', 'capacity': 10},
-            {'id': 'spinning', 'name': 'Spinning', 'capacity': 25},
-            {'id': 'yoga', 'name': 'Yoga', 'capacity': 15}
-        ],
-        'class_types': [
-            {'id': 'spinning', 'name': 'Spinning', 'duration': 45},
-            {'id': 'crossfit', 'name': 'CrossFit', 'duration': 60},
-            {'id': 'yoga', 'name': 'Yoga', 'duration': 60},
-            {'id': 'personal', 'name': 'Clase Personal', 'duration': 60},
-            {'id': 'musculacion', 'name': 'Musculación', 'duration': 60}
-        ],
-        'schedule': [
-            {'day': 0, 'name': 'Domingo', 'classes': []},
-            {'day': 1, 'name': 'Lunes', 'classes': [
-                {'time': '07:00', 'type': 'spinning', 'room': 'spinning', 'instructor': 'Carlos García'},
-                {'time': '09:00', 'type': 'yoga', 'room': 'sala_c', 'instructor': 'Ana Martínez'},
-                {'time': '18:00', 'type': 'crossfit', 'room': 'sala_a', 'instructor': 'María López'}
-            ]},
-            {'day': 2, 'name': 'Martes', 'classes': [
-                {'time': '07:30', 'type': 'crossfit', 'room': 'sala_a', 'instructor': 'María López'},
-                {'time': '10:00', 'type': 'personal', 'room': 'sala_b', 'instructor': 'Carlos García'}
-            ]},
-            {'day': 3, 'name': 'Miércoles', 'classes': [
-                {'time': '08:00', 'type': 'spinning', 'room': 'spinning', 'instructor': 'Carlos García'},
-                {'time': '19:00', 'type': 'yoga', 'room': 'sala_c', 'instructor': 'Ana Martínez'}
-            ]},
-            {'day': 4, 'name': 'Jueves', 'classes': [
-                {'time': '07:30', 'type': 'crossfit', 'room': 'sala_a', 'instructor': 'María López'},
-                {'time': '18:00', 'type': 'musculacion', 'room': 'sala_b', 'instructor': 'Carlos García'}
-            ]},
-            {'day': 5, 'name': 'Viernes', 'classes': [
-                {'time': '08:00', 'type': 'spinning', 'room': 'spinning', 'instructor': 'Carlos García'},
-                {'time': '17:00', 'type': 'yoga', 'room': 'sala_c', 'instructor': 'Ana Martínez'}
-            ]},
-            {'day': 6, 'name': 'Sábado', 'classes': [
-                {'time': '09:00', 'type': 'crossfit', 'room': 'sala_a', 'instructor': 'María López'},
-                {'time': '10:00', 'type': 'personal', 'room': 'sala_b', 'instructor': 'Carlos García'}
-            ]}
-        ]
+        'rooms': list(rooms_map.values()),
+        'class_types': list(class_types_map.values()),
+        'schedule': [schedule_map[idx] for idx in range(7)]
     })
 
 
@@ -1671,13 +2008,16 @@ def update_gym_settings():
 
 @app.route('/api/gym/classes', methods=['GET'])
 def get_gym_classes():
-    settings = GymSettings.query.first()
+    requested_subdomain = request.args.get('subdomain', '').strip().lower()
+    settings = get_gym_settings_for_subdomain(requested_subdomain) if requested_subdomain else GymSettings.query.first()
     day_names = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
     schedule_data = [{'day': idx, 'name': day_names[idx], 'classes': []} for idx in range(7)]
 
-    class_sessions = ClassSession.query.filter(
-        ClassSession.starts_at >= datetime.utcnow()
-    ).order_by(ClassSession.starts_at.asc()).all()
+    query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
+    if settings:
+        query = query.filter(ClassSession.gym_settings_id == settings.id)
+
+    class_sessions = query.order_by(ClassSession.starts_at.asc()).all()
 
     for session in class_sessions:
         weekday_js = (session.starts_at.weekday() + 1) % 7
@@ -1695,38 +2035,9 @@ def get_gym_classes():
             'available': available,
         })
 
-    has_dynamic_classes = any(day_block['classes'] for day_block in schedule_data)
-    if not has_dynamic_classes:
-        schedule_data = [
-            {'day': 1, 'name': 'Lunes', 'classes': [
-                {'time': '07:00', 'type': 'Spinning', 'duration': 45, 'instructor': 'Carlos García', 'spots': 20, 'available': 12},
-                {'time': '09:00', 'type': 'Yoga', 'duration': 60, 'instructor': 'Ana Martínez', 'spots': 15, 'available': 8},
-                {'time': '18:00', 'type': 'CrossFit', 'duration': 60, 'instructor': 'María López', 'spots': 15, 'available': 5}
-            ]},
-            {'day': 2, 'name': 'Martes', 'classes': [
-                {'time': '07:30', 'type': 'CrossFit', 'duration': 60, 'instructor': 'María López', 'spots': 15, 'available': 10},
-                {'time': '10:00', 'type': 'Spinning', 'duration': 45, 'instructor': 'Carlos García', 'spots': 20, 'available': 15}
-            ]},
-            {'day': 3, 'name': 'Miércoles', 'classes': [
-                {'time': '08:00', 'type': 'Spinning', 'duration': 45, 'instructor': 'Carlos García', 'spots': 20, 'available': 18},
-                {'time': '19:00', 'type': 'Yoga', 'duration': 60, 'instructor': 'Ana Martínez', 'spots': 15, 'available': 12}
-            ]},
-            {'day': 4, 'name': 'Jueves', 'classes': [
-                {'time': '07:30', 'type': 'CrossFit', 'duration': 60, 'instructor': 'María López', 'spots': 15, 'available': 7},
-                {'time': '18:00', 'type': 'Musculación', 'duration': 60, 'instructor': 'Carlos García', 'spots': 10, 'available': 6}
-            ]},
-            {'day': 5, 'name': 'Viernes', 'classes': [
-                {'time': '08:00', 'type': 'Spinning', 'duration': 45, 'instructor': 'Carlos García', 'spots': 20, 'available': 14},
-                {'time': '17:00', 'type': 'Yoga', 'duration': 60, 'instructor': 'Ana Martínez', 'spots': 15, 'available': 11}
-            ]},
-            {'day': 6, 'name': 'Sábado', 'classes': [
-                {'time': '09:00', 'type': 'CrossFit', 'duration': 60, 'instructor': 'María López', 'spots': 15, 'available': 9},
-                {'time': '10:00', 'type': 'Spinning', 'duration': 45, 'instructor': 'Carlos García', 'spots': 20, 'available': 16}
-            ]}
-        ]
-    
     return jsonify({
         'gym_name': settings.gym_name if settings else 'Gimnasio',
+        'gym_subdomain': settings.gym_subdomain if settings else requested_subdomain,
         'classes': schedule_data
     })
 
@@ -1739,17 +2050,25 @@ def book_gym_class():
     if not user:
         return build_error_response('Usuario no encontrado', 404, 'not_found')
 
-    data = request.json
+    data = request.json or {}
     session_id = data.get('session_id')
     class_type = data.get('class_type')
     day = data.get('day')
     time = data.get('time')
+    subdomain = (data.get('subdomain') or '').strip().lower()
     client_name = (data.get('client_name') or f"{user.name} {user.last_name or ''}").strip()
     client_email = user.email
     client_phone = data.get('client_phone')
+
+    replay, idempotency_key = replay_idempotent_response('/api/gym/classes/book', user_id)
+    if replay:
+        return replay
     
     if not all([class_type, day, time, client_name, client_email]):
         return build_error_response('Datos incompletos', 400, 'validation_error')
+
+    settings = get_gym_settings_for_subdomain(subdomain) if subdomain else None
+    gym_settings_id = settings.id if settings else None
 
     duplicate_query = PublicClassBooking.query.filter(
         PublicClassBooking.client_email == client_email,
@@ -1760,6 +2079,8 @@ def book_gym_class():
         duplicate_query = duplicate_query.filter(PublicClassBooking.session_id == int(session_id))
     else:
         duplicate_query = duplicate_query.filter(PublicClassBooking.class_type == class_type)
+    if gym_settings_id:
+        duplicate_query = duplicate_query.filter(PublicClassBooking.gym_settings_id == gym_settings_id)
 
     duplicate_booking = duplicate_query.first()
     if duplicate_booking:
@@ -1791,6 +2112,7 @@ def book_gym_class():
         client_email=client_email,
         client_phone=client_phone,
         status='confirmed',
+        gym_settings_id=gym_settings_id,
     )
 
     if session_id:
@@ -1798,13 +2120,21 @@ def book_gym_class():
         if not session:
             return build_error_response('Clase no encontrada', 404, 'not_found')
 
+        if gym_settings_id and session.gym_settings_id and session.gym_settings_id != gym_settings_id:
+            return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
+
+        if not booking.gym_settings_id:
+            booking.gym_settings_id = session.gym_settings_id
+
         confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
         public_confirmed = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
 
         if confirmed_count + public_confirmed >= session.capacity:
             booking.status = 'waitlist'
+            booking.waitlist_position = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count() + 1
 
     db.session.add(booking)
+    create_audit_log('public_class_booking_created', 'public_class_booking', actor_user_id=user.id, detail=f'session_id={booking.session_id};status={booking.status}')
     db.session.commit()
     status_message = (
         f'¡Reserva confirmada! Te esperamos en {class_type} el {day} a las {time}'
@@ -1825,11 +2155,39 @@ def book_gym_class():
         'created_at': booking.created_at.isoformat() if booking.created_at else None,
     }
     
-    return jsonify({
+    payload = {
         'success': True,
         'booking': response_booking,
         'message': status_message
-    })
+    }
+    store_idempotent_response(idempotency_key, '/api/gym/classes/book', user_id, payload, 201)
+    db.session.commit()
+    return jsonify(payload), 201
+
+
+@app.route('/api/gym/classes/book/<int:booking_id>', methods=['DELETE'])
+@jwt_required()
+def cancel_public_gym_class_booking(booking_id):
+    user_id = int(get_jwt_identity())
+    user = User.query.get(user_id)
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+
+    booking = PublicClassBooking.query.filter_by(id=booking_id, client_email=user.email).first()
+    if not booking:
+        return build_error_response('Reserva no encontrada', 404, 'not_found')
+
+    session_id = booking.session_id
+    was_confirmed = booking.status == 'confirmed'
+
+    db.session.delete(booking)
+
+    if session_id and was_confirmed:
+        promote_next_waitlist_for_session(session_id)
+
+    create_audit_log('public_class_booking_cancelled', 'public_class_booking', actor_user_id=user.id, detail=f'booking_id={booking_id};session_id={session_id}')
+    db.session.commit()
+    return jsonify({'success': True})
 
 
 @app.route('/<subdomain>', methods=['GET'])

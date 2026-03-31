@@ -19,6 +19,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
             <th style="text-align:left; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Sala</th>
             <th style="text-align:center; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Cupos</th>
             <th style="text-align:center; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Espera</th>
+            <th style="text-align:right; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Acciones</th>
           </tr>
         </thead>
         <tbody>
@@ -36,6 +37,10 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
                 </span>
               </td>
               <td style="padding:10px 8px; text-align:center; font-size:13px;">${session.waitlist_count}</td>
+              <td style="padding:10px 8px; text-align:right; font-size:13px;">
+                <button type="button" class="session-edit-btn" data-session-id="${session.id}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Editar</button>
+                <button type="button" class="session-delete-btn" data-session-id="${session.id}" style="padding:6px 10px; background:rgba(255,107,107,0.12); border:1px solid rgba(255,107,107,0.35); border-radius:8px; color:var(--danger); cursor:pointer;">Eliminar</button>
+              </td>
             </tr>
           `,
             )
@@ -49,7 +54,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
     return `
       <div style="display:grid; gap:20px;">
         <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border);">
-          <h4 style="font-size:14px; margin-bottom:12px;">Crear nueva clase</h4>
+          <h4 id="class-session-form-title" style="font-size:14px; margin-bottom:12px;">Crear nueva clase</h4>
           <form id="create-class-session-form" style="display:grid; gap:10px;">
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
               <input id="new-session-type" type="text" placeholder="Tipo de clase (ej: Spinning)" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
@@ -62,8 +67,9 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
             </div>
             <div id="admin-schedules-message" style="font-size:12px; color:var(--text-muted);"></div>
             <div style="display:flex; gap:8px; justify-content:flex-end;">
+              <button type="button" id="cancel-edit-session" style="display:none; padding:10px 14px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Cancelar edición</button>
               <button type="button" id="refresh-sessions" style="padding:10px 14px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Actualizar</button>
-              <button type="submit" style="padding:10px 14px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer;">Guardar clase</button>
+              <button type="submit" id="save-session-btn" style="padding:10px 14px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer;">Guardar clase</button>
             </div>
           </form>
         </div>
@@ -80,28 +86,139 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
     const sessions = await fetchUpcomingSessions();
     container.innerHTML = renderSchedulesContainer(sessions);
 
+    const sessionsById = Object.fromEntries(sessions.map((session) => [Number(session.id), session]));
+    let editingSessionId = null;
+
     const form = document.getElementById('create-class-session-form');
     const message = document.getElementById('admin-schedules-message');
     const refreshButton = document.getElementById('refresh-sessions');
+    const saveButton = document.getElementById('save-session-btn');
+    const cancelEditButton = document.getElementById('cancel-edit-session');
+    const formTitle = document.getElementById('class-session-form-title');
+
+    const classTypeInput = document.getElementById('new-session-type');
+    const instructorInput = document.getElementById('new-session-instructor');
+    const startsInput = document.getElementById('new-session-start');
+    const roomInput = document.getElementById('new-session-room');
+    const capacityInput = document.getElementById('new-session-capacity');
+
+    const toDatetimeLocalValue = (isoValue) => {
+      const date = new Date(isoValue);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    };
+
+    const resetEditingState = () => {
+      editingSessionId = null;
+      form?.reset();
+      if (capacityInput) {
+        capacityInput.value = '15';
+      }
+      if (saveButton) {
+        saveButton.textContent = 'Guardar clase';
+      }
+      if (formTitle) {
+        formTitle.textContent = 'Crear nueva clase';
+      }
+      if (cancelEditButton) {
+        cancelEditButton.style.display = 'none';
+      }
+    };
+
+    const applyEditingState = (sessionId) => {
+      const session = sessionsById[Number(sessionId)];
+      if (!session) {
+        return;
+      }
+
+      editingSessionId = Number(session.id);
+      if (classTypeInput) { classTypeInput.value = session.class_type || ''; }
+      if (instructorInput) { instructorInput.value = session.instructor || ''; }
+      if (startsInput) { startsInput.value = toDatetimeLocalValue(session.starts_at); }
+      if (roomInput) { roomInput.value = session.room || ''; }
+      if (capacityInput) { capacityInput.value = String(session.capacity || 15); }
+
+      if (saveButton) {
+        saveButton.textContent = 'Guardar cambios';
+      }
+      if (formTitle) {
+        formTitle.textContent = `Editar clase #${session.id}`;
+      }
+      if (cancelEditButton) {
+        cancelEditButton.style.display = 'inline-flex';
+      }
+      message.textContent = 'Editando clase seleccionada.';
+    };
+
+    document.querySelectorAll('.session-edit-btn').forEach((button) => {
+      button.addEventListener('click', () => {
+        applyEditingState(button.dataset.sessionId);
+      });
+    });
+
+    document.querySelectorAll('.session-delete-btn').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const sessionId = Number(button.dataset.sessionId || 0);
+        const session = sessionsById[sessionId];
+        if (!sessionId || !session) {
+          return;
+        }
+
+        const confirmed = window.confirm(`¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR')})?`);
+        if (!confirmed) {
+          return;
+        }
+
+        message.textContent = 'Eliminando clase...';
+        const response = await apiCall(`/v1/operations/class-sessions/${sessionId}`, { method: 'DELETE' });
+
+        if (response?.success) {
+          message.textContent = 'Clase eliminada correctamente.';
+          await renderAndBindSchedules(container);
+          return;
+        }
+
+        message.textContent = response?.error || 'No se pudo eliminar la clase.';
+      });
+    });
+
+    cancelEditButton?.addEventListener('click', () => {
+      resetEditingState();
+      message.textContent = 'Edición cancelada.';
+    });
 
     form?.addEventListener('submit', async (event) => {
       event.preventDefault();
       message.textContent = 'Guardando clase...';
 
-      const classType = document.getElementById('new-session-type')?.value?.trim();
-      const instructor = document.getElementById('new-session-instructor')?.value?.trim();
-      const startsRaw = document.getElementById('new-session-start')?.value;
-      const room = document.getElementById('new-session-room')?.value?.trim();
-      const capacity = Number(document.getElementById('new-session-capacity')?.value || 0);
+      const classType = classTypeInput?.value?.trim();
+      const instructor = instructorInput?.value?.trim();
+      const startsRaw = startsInput?.value;
+      const room = roomInput?.value?.trim();
+      const capacity = Number(capacityInput?.value || 0);
 
       if (!classType || !instructor || !startsRaw || !room || capacity <= 0) {
         message.textContent = 'Completá todos los campos correctamente.';
         return;
       }
 
-      const startsAt = new Date(startsRaw).toISOString();
-      const response = await apiCall('/v1/operations/class-sessions', {
-        method: 'POST',
+      const normalizedStartsRaw = startsRaw.trim();
+      const startsAt = normalizedStartsRaw.length === 16
+        ? `${normalizedStartsRaw}:00`
+        : normalizedStartsRaw;
+
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(startsAt)) {
+        message.textContent = 'Fecha/hora inválida. Usá formato YYYY-MM-DDTHH:MM.';
+        return;
+      }
+
+      const endpoint = editingSessionId
+        ? `/v1/operations/class-sessions/${editingSessionId}`
+        : '/v1/operations/class-sessions';
+      const method = editingSessionId ? 'PUT' : 'POST';
+
+      const response = await apiCall(endpoint, {
+        method,
         body: JSON.stringify({
           class_type: classType,
           instructor,
@@ -112,7 +229,10 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
       });
 
       if (response?.success) {
-        message.textContent = 'Clase creada correctamente.';
+        message.textContent = editingSessionId
+          ? 'Clase actualizada correctamente.'
+          : 'Clase creada correctamente.';
+        resetEditingState();
         await renderAndBindSchedules(container);
         return;
       }
@@ -123,6 +243,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
     refreshButton?.addEventListener('click', async () => {
       await renderAndBindSchedules(container);
     });
+
+    resetEditingState();
   }
 
   async function loadAdminDashboard() {

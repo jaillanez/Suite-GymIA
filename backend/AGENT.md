@@ -59,6 +59,12 @@ Smoke tests operativos:
 - `docker/smoke_phase0.sh`
 - `docker/smoke_phase1.sh`
 
+Workflow operativo (local-first):
+
+- implementar y validar backend en local primero
+- desplegar a servidor por hitos/lotes
+- evitar hotfix directo en servidor salvo incidencia crítica
+
 ## Stack obligatorio del backend
 
 ### Lenguaje y framework
@@ -670,6 +676,12 @@ Elegí soluciones sólidas antes que vistosas. Si una decisión compromete segur
 
 ## Changelog Reciente
 
+- 2026-03-30: Workflow backend local-first formalizado para implementación y validación antes de despliegue.
+- 2026-03-30: Turnos reforzados: edición/eliminación de clases en admin (`PUT/DELETE /api/v1/operations/class-sessions/<id>`) con eliminación forzada de reservas asociadas.
+- 2026-03-30: Disponibilidad de clases admin corregida para contar reservas `ClassBooking` + `PublicClassBooking` en cupos y waitlist.
+- 2026-03-30: Turnos de socio unificados: `/api/schedules` consolida `Schedule` legacy + `ClassBooking` + `PublicClassBooking` sin duplicados por sesión.
+- 2026-03-30: Multi-tenant endurecido en backend: `admin/users`, `admin/dashboard`, `admin/invoices` filtrados por gimnasio del admin.
+- 2026-03-30: Registro reforzado: `/api/auth/register` exige gimnasio y asigna `gym_settings_id`; endpoint público de gimnasios disponible en `/api/auth/gyms`.
 - 2026-03-30: Se completó Fase 0 backend (errores consistentes, `correlation_id`, `/api/v1/health`, resiliencia base).
 - 2026-03-30: Se completó Fase 1 backend (idempotencia en reservas/pagos, scheduling con cupos/waitlist, freeze/reactivate, retry de pago).
 - 2026-03-30: Reservas públicas integradas con clases creadas en administración (`/api/gym/classes` + `/api/gym/classes/book`).

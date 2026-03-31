@@ -22,6 +22,71 @@ function showMessage(element, text) {
   element.style.display = "block";
 }
 
+function getPreferredGymSubdomain() {
+  const params = new URLSearchParams(window.location.search);
+  const nextPath = params.get("next") || "";
+
+  const parseFirstSegment = (pathValue) => {
+    if (!pathValue) {
+      return "";
+    }
+    try {
+      const pathname = new URL(pathValue, window.location.origin).pathname;
+      const segments = pathname.split("/").filter(Boolean);
+      if (!segments.length) {
+        return "";
+      }
+      const first = segments[0].toLowerCase();
+      if (["index.html", "menu.html", "reservas", "facturacion", "facturacion.html"].includes(first)) {
+        return "";
+      }
+      return first;
+    } catch (_error) {
+      return "";
+    }
+  };
+
+  const fromNext = parseFirstSegment(nextPath);
+  if (fromNext) {
+    return fromNext;
+  }
+
+  return parseFirstSegment(window.location.pathname);
+}
+
+async function hydrateGymSelect() {
+  const select = document.getElementById("register-gym");
+  if (!select) {
+    return;
+  }
+
+  select.innerHTML = '<option value="">Cargando gimnasios...</option>';
+
+  const response = await apiPublicCall("/auth/gyms");
+  const gyms = response?.gyms || [];
+
+  if (!gyms.length) {
+    select.innerHTML = '<option value="">Sin gimnasios disponibles</option>';
+    return;
+  }
+
+  select.innerHTML = ['<option value="">Seleccionar gimnasio</option>']
+    .concat(
+      gyms.map(
+        (gym) => `<option value="${gym.gym_subdomain}">${gym.gym_name}${gym.gym_subdomain ? ` (${gym.gym_subdomain})` : ""}</option>`,
+      ),
+    )
+    .join("");
+
+  const preferredSubdomain = getPreferredGymSubdomain();
+  if (preferredSubdomain) {
+    const option = Array.from(select.options).find((item) => item.value === preferredSubdomain);
+    if (option) {
+      select.value = preferredSubdomain;
+    }
+  }
+}
+
 async function handleLoginSubmit(event) {
   event.preventDefault();
 
@@ -75,6 +140,12 @@ function showRegister() {
       <label for="pass">Contraseña</label>
       <input type="password" id="pass" placeholder="Mínimo 6 caracteres" required>
     </div>
+    <div class="input-group">
+      <label for="register-gym">Gimnasio</label>
+      <select id="register-gym" required>
+        <option value="">Seleccionar gimnasio</option>
+      </select>
+    </div>
     <div id="errorMsg" class="error-msg"></div>
     <div id="successMsg" class="success-msg"></div>
     <button type="button" class="btn-ingresar" onclick="register()">
@@ -85,12 +156,15 @@ function showRegister() {
       <a href="#" onclick="location.reload()">Volver al login</a>
     </div>
   `;
+
+  hydrateGymSelect();
 }
 
 async function register() {
   const nombre = document.getElementById("nombre").value;
   const email = document.getElementById("email").value;
   const password = document.getElementById("pass").value;
+  const gymSubdomain = document.getElementById("register-gym")?.value || "";
   const errorMsg = document.getElementById("errorMsg");
   const successMsg = document.getElementById("successMsg");
 
@@ -99,11 +173,16 @@ async function register() {
     return;
   }
 
+  if (!gymSubdomain) {
+    showMessage(errorMsg, "Seleccioná un gimnasio para registrarte");
+    return;
+  }
+
   try {
     const data = await apiPublicCall("/auth/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: nombre, email, password }),
+      body: JSON.stringify({ name: nombre, email, password, gym_subdomain: gymSubdomain }),
     });
 
     if (data?.success) {

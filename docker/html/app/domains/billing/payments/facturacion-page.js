@@ -1,4 +1,30 @@
+import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
+
 let selectedPaymentMethod = "card";
+
+async function hydrateGymSelector() {
+  const gymSelect = document.getElementById("billing-gym");
+  if (!gymSelect) {
+    return;
+  }
+
+  gymSelect.innerHTML = '<option value="">Cargando gimnasios...</option>';
+
+  const response = await apiPublicCall("/auth/gyms");
+  const gyms = response?.gyms || [];
+  if (!gyms.length) {
+    gymSelect.innerHTML = '<option value="">Sin gimnasios disponibles</option>';
+    return;
+  }
+
+  gymSelect.innerHTML = ['<option value="">Seleccionar gimnasio</option>']
+    .concat(
+      gyms.map(
+        (gym) => `<option value="${gym.gym_subdomain}">${gym.gym_name}${gym.gym_subdomain ? ` (${gym.gym_subdomain})` : ""}</option>`,
+      ),
+    )
+    .join("");
+}
 
 function selectPayment(element, method) {
   document.querySelectorAll(".payment-method").forEach((item) => item.classList.remove("selected"));
@@ -7,6 +33,12 @@ function selectPayment(element, method) {
 }
 
 function processPayment() {
+  const gymSubdomain = document.getElementById("billing-gym")?.value || "";
+  if (!gymSubdomain) {
+    alert("Seleccioná el gimnasio donde te querés inscribir antes de pagar.");
+    return;
+  }
+
   const button = document.getElementById("payButton");
   button.textContent = "⏳ Procesando pago...";
   button.disabled = true;
@@ -78,6 +110,8 @@ function init() {
   if (expirationDateInput) {
     expirationDateInput.addEventListener("input", formatExpirationDate);
   }
+
+  hydrateGymSelector();
 }
 
 document.addEventListener("DOMContentLoaded", init);

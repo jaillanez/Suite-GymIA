@@ -32,8 +32,44 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
 
   function copyBookingUrl() {
     const url = document.getElementById('booking-url').textContent;
-    navigator.clipboard.writeText(url);
-    alert(`URL copiada al portapapeles:\n${url}`);
+
+    const fallbackCopy = () => {
+      const textarea = document.createElement('textarea');
+      textarea.value = url;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+
+      let copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } catch (_error) {
+        copied = false;
+      }
+
+      document.body.removeChild(textarea);
+
+      if (copied) {
+        alert(`URL copiada al portapapeles:\n${url}`);
+      } else {
+        alert(`No se pudo copiar automaticamente. Copia esta URL:\n${url}`);
+      }
+    };
+
+    if (window.isSecureContext && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url)
+        .then(() => {
+          alert(`URL copiada al portapapeles:\n${url}`);
+        })
+        .catch(() => {
+          fallbackCopy();
+        });
+      return;
+    }
+
+    fallbackCopy();
   }
 
   async function loadGymConfig() {

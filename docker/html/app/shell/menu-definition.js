@@ -40,6 +40,6 @@ export const MENU_ENTRIES = [
   { type: 'item', label: 'Panel Admin', page: 'admin-dashboard', icon: '📊', roles: ['admin'] },
   { type: 'item', label: 'Clientes', page: 'admin-users', icon: '👥', roles: ['admin'] },
   { type: 'item', label: 'Facturas', page: 'admin-invoices', icon: '📋', roles: ['admin'] },
-  { type: 'item', label: 'Horarios', page: 'admin-schedules', icon: '⚙️', roles: ['admin'] },
+  { type: 'item', label: 'Configuración de clases', page: 'admin-schedules', icon: '⚙️', roles: ['admin'] },
   { type: 'item', label: 'Config. Gimnasio', page: 'admin-gym-config', icon: '🏢', roles: ['admin'] },
 ];

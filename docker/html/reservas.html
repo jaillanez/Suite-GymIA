@@ -4,85 +4,186 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Reservar Clases - GymIA</title>
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=Barlow:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         :root {
+            --bg: #e6e6e6;
+            --bg2: #ffffff;
+            --bg3: #d9d9d9;
+            --card: #ffffff;
             --primary: #1a5f66;
             --secondary: #e68a00;
-            --bg: #f5f5f5;
-            --bg2: #ffffff;
+            --success: #22C55E;
             --text: #333333;
             --text-muted: #666666;
-            --border: rgba(0,0,0,0.1);
+            --border: rgba(0, 0, 0, 0.1);
+            --shadow-soft: 0 8px 22px rgba(26, 95, 102, 0.12);
+            --radius-lg: 16px;
+            --radius-md: 12px;
         }
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: 'Barlow', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-        .header { background: var(--primary); color: #fff; padding: 24px; text-align: center; }
-        .header-brand { display:flex; align-items:center; gap:16px; justify-content:center; }
-        .gym-logo { display:none; width: 140px; max-width: 140px; max-height: 140px; border-radius: 12px; object-fit: contain; background: rgba(255,255,255,0.08); padding: 6px; }
-        .header h1 { font-family: 'Barlow Condensed', sans-serif; font-size: 32px; font-weight: 800; }
-        .header p { font-size: 14px; opacity: 0.9; margin-top: 8px; }
-        .container { max-width: 900px; margin: 0 auto; padding: 32px 20px; }
-        .day-card { background: var(--bg2); border-radius: 16px; margin-bottom: 16px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
-        .day-header { background: var(--primary); color: #fff; padding: 14px 20px; font-family: 'Barlow Condensed', sans-serif; font-size: 18px; font-weight: 700; }
-        .class-item { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+        body {
+            font-family: 'Inter', sans-serif;
+            color: var(--text);
+            min-height: 100vh;
+            background-color: var(--bg);
+            background-image: linear-gradient(140deg, rgba(230,230,230,0.72), rgba(230,230,230,0.78)), url('./assets/fondo1.png');
+            background-size: cover;
+            background-position: center;
+            background-repeat: no-repeat;
+            background-attachment: fixed;
+        }
+        body.bg-version-b {
+            background-image: linear-gradient(140deg, rgba(230,230,230,0.58), rgba(230,230,230,0.66)), url('./assets/fondo1.png');
+        }
+        .header { background: var(--primary); border-bottom: 1px solid var(--border); color: #ffffff; padding: 18px 24px; }
+        .header-inner { max-width: 1100px; margin: 0 auto; display:flex; align-items:center; justify-content:space-between; gap:16px; }
+        .header-brand { display:flex; align-items:center; gap:16px; }
+        .gym-logo { display:none; width: 140px; max-width: 140px; max-height: 140px; border-radius: var(--radius-md); object-fit: contain; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); padding: 6px; }
+        .header h1 { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; }
+        .header p { font-size: 14px; color: rgba(255,255,255,0.85); margin-top: 8px; }
+        .session-box { display:flex; align-items:center; gap:10px; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.2); padding: 10px 12px; border-radius: var(--radius-md); }
+        .session-avatar { width: 36px; height: 36px; border-radius: 50%; display:flex; align-items:center; justify-content:center; font-weight: 700; background: linear-gradient(135deg, var(--primary), var(--secondary)); color: #ffffff; }
+        .session-meta { min-width: 140px; text-align: left; }
+        .session-name { font-size: 13px; font-weight: 700; line-height: 1.2; }
+        .session-plan { font-size: 11px; color: rgba(255,255,255,0.85); line-height: 1.2; }
+        .session-actions { display:flex; gap:8px; }
+        .btn-session { border: 1px solid transparent; border-radius: 10px; padding: 8px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease; }
+        .btn-session:hover { transform: translateY(-1px); }
+        .btn-session.login { background: #ffffff; color: var(--primary); }
+        .btn-session.login:hover { background: var(--secondary); }
+        .btn-session.logout { background: #f5e7d0; border-color: rgba(230,138,0,0.3); color: #9a4f00; display: none; }
+        .btn-session.logout:hover { background: #f2d7b4; border-color: rgba(230,138,0,0.45); }
+        .container { max-width: 1100px; margin: 0 auto; padding: 24px 20px 32px; }
+        .content-layout { display:grid; grid-template-columns: 220px 1fr; gap: 20px; align-items: start; }
+        .content-layout.guest-mode { grid-template-columns: 1fr; }
+        .quick-menu { background: var(--card); border-radius: var(--radius-lg); border: 1px solid var(--border); box-shadow: var(--shadow-soft); padding: 12px; display: none; }
+        .quick-menu h3 { font-size: 13px; margin-bottom: 10px; color: var(--text-muted); letter-spacing: 0.09em; }
+        .quick-btn { width: 100%; text-align: left; display:flex; align-items:center; gap:10px; padding: 10px 12px; margin-bottom: 8px; border: none; border-radius: 10px; background: var(--primary); color: #ffffff; font-weight: 600; cursor: pointer; transition: all 0.2s ease; }
+        .quick-btn:hover { background: var(--secondary); transform: translateY(-1px); }
+        .quick-btn:last-child { margin-bottom: 0; }
+        .quick-btn.active { background: var(--primary); border-color: transparent; color: #fff; }
+        .quick-badge { margin-left: auto; font-size: 11px; font-weight: 700; background: var(--secondary); color:#ffffff; padding: 2px 7px; border-radius: 10px; }
+        .feature-panel { margin-top: 16px; background: var(--card); border-radius: var(--radius-lg); border: 1px solid var(--border); box-shadow: var(--shadow-soft); padding: 18px; display: none; }
+        .feature-panel.show { display: block; }
+        .feature-panel h3 { font-size:22px; margin-bottom:12px; color:var(--text); }
+        .feature-note { font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
+        .feature-list { display: grid; gap: 10px; }
+        .feature-item { padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: #f2f2f2; }
+        .feature-item strong { display:block; font-size: 14px; }
+        .feature-item span { font-size: 12px; color: var(--text-muted); }
+        .feature-form { display:grid; gap: 10px; max-width: 520px; }
+        .feature-form input { width:100%; padding: 11px 12px; border:1px solid var(--border); border-radius:8px; background: #ffffff; color: var(--text); }
+        .feature-form input:focus { outline: none; border-color: var(--secondary); }
+        .feature-action { padding: 11px 12px; border:none; border-radius:10px; background: var(--primary); color:#fff; font-weight:600; cursor:pointer; transition: background 0.2s ease, transform 0.2s ease; }
+        .feature-action:hover { background: var(--secondary); transform: translateY(-1px); }
+        .feature-message { font-size: 13px; color: var(--text-muted); min-height: 20px; }
+        .chat-bubble { background: #f2f2f2; border-radius: 12px 12px 12px 2px; padding: 12px 14px; font-size: 13px; margin-bottom: 10px; line-height: 1.5; border: 1px solid var(--border); color: var(--text); }
+        .chat-bubble.user { background: rgba(26,95,102,0.14); border-radius: 12px 12px 2px 12px; text-align: right; border-color: rgba(26,95,102,0.3); }
+        .chat-input-row { display: flex; gap: 8px; margin-top: 14px; }
+        .chat-quick-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+        .chat-chip { background: rgba(26,95,102,0.12); border: 1px solid rgba(26,95,102,0.35); border-radius: 999px; color: #0f3a3e; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 0.2s ease, border-color 0.2s ease; }
+        .chat-chip:hover { background: rgba(26,95,102,0.2); border-color: rgba(26,95,102,0.5); }
+        .chat-input { flex: 1; background: #ffffff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; color: var(--text); font-family: 'Inter', sans-serif; font-size: 13px; outline: none; }
+        .chat-input:focus { border-color: var(--secondary); }
+        .chat-input::placeholder { color: var(--text-muted); }
+        .chat-send { background: linear-gradient(135deg, var(--primary), var(--secondary)); color:#fff; border: none; border-radius: 10px; width: 40px; cursor: pointer; font-size: 18px; transition: opacity 0.2s; }
+        .chat-send:hover { opacity: 0.88; }
+        .day-card { background: var(--card); border-radius: var(--radius-lg); margin-bottom: 16px; overflow: hidden; border: 1px solid var(--border); box-shadow: var(--shadow-soft); transition: transform 0.2s ease, box-shadow 0.2s ease; }
+        .day-card:hover { transform: translateY(-2px); box-shadow: 0 14px 32px rgba(2,6,23,0.45); }
+        .day-header { background: var(--primary); color: #ffffff; padding: 14px 20px; font-size: 17px; font-weight: 700; letter-spacing: 0.01em; }
+        .class-item { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border); transition: background 0.2s ease; }
+        .class-item:hover { background: rgba(26,95,102,0.08); }
         .class-item:last-child { border-bottom: none; }
         .class-info { display: flex; align-items: center; gap: 16px; }
-        .class-time { font-family: 'Barlow Condensed', sans-serif; font-size: 20px; font-weight: 700; color: var(--primary); }
+        .class-time { font-size: 22px; font-weight: 800; color: var(--primary); min-width: 58px; }
         .class-details h4 { font-size: 15px; font-weight: 600; }
         .class-details p { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
         .spots { font-size: 12px; color: var(--text-muted); }
-        .spots.available { color: var(--primary); font-weight: 600; }
-        .spots.low { color: #e74c3c; font-weight: 600; }
-        .btn-reserve { background: var(--secondary); color: #fff; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px; transition: opacity 0.2s; }
-        .btn-reserve:hover { opacity: 0.9; }
-        .btn-reserve.waitlist { background: #e67e22; }
-        .btn-reserve.waitlist:hover { opacity: 0.95; }
-        .btn-reserve:disabled { background: #ccc; cursor: not-allowed; }
+        .spots.available { color: var(--success); font-weight: 600; }
+        .spots.low { color: #f87171; font-weight: 600; }
+        .btn-reserve { background: var(--primary); color: #fff; border: none; padding: 10px 20px; border-radius: 10px; font-weight: 600; cursor: pointer; font-size: 14px; transition: background 0.2s ease, transform 0.2s ease; }
+        .btn-reserve:hover { background: var(--secondary); transform: translateY(-1px); }
+        .btn-reserve.waitlist { background: #e67e22; border: none; color: #ffffff; }
+        .btn-reserve.waitlist:hover { background: #d97706; }
+        .btn-reserve:disabled { background: #475569; cursor: not-allowed; }
         .modal { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; }
         .modal.active { display: flex; }
-        .modal-content { background: var(--bg2); border-radius: 16px; padding: 32px; width: 90%; max-width: 450px; }
+        .modal-content { background: var(--card); border-radius: var(--radius-lg); border: 1px solid var(--border); box-shadow: var(--shadow-soft); padding: 32px; width: 90%; max-width: 450px; }
         .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
-        .modal-header h3 { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; font-weight: 700; }
+        .modal-header h3 { font-size: 22px; font-weight: 700; }
         .modal-close { background: none; border: none; font-size: 24px; cursor: pointer; color: var(--text-muted); }
         .form-group { margin-bottom: 16px; }
         .form-group label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text-muted); }
-        .form-group input { width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
-        .btn-submit { width: 100%; padding: 14px; background: var(--secondary); color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; }
+        .form-group input { width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; background: #ffffff; color: var(--text); }
+        .form-group input:focus { outline: none; border-color: var(--secondary); }
+        .btn-submit { width: 100%; padding: 14px; background: var(--primary); color: #fff; border: none; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; transition: background 0.2s ease, transform 0.2s ease; }
+        .btn-submit:hover { background: var(--secondary); transform: translateY(-1px); }
         .success-message { display: none; text-align: center; padding: 32px; }
         .success-message.show { display: block; }
         .success-icon { font-size: 64px; margin-bottom: 16px; }
-        .success-message h3 { font-family: 'Barlow Condensed', sans-serif; font-size: 24px; color: var(--primary); margin-bottom: 8px; }
+        .success-message h3 { font-size: 24px; color: var(--primary); margin-bottom: 8px; }
         .footer { text-align: center; padding: 24px; color: var(--text-muted); font-size: 13px; }
-        .auth-required { display:none; background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:16px; text-align:center; margin-bottom:16px; }
-        .auth-required h4 { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; margin-bottom: 6px; color: var(--primary); }
+        .auth-required { display:none; background:#f5f5f5; border:1px solid var(--border); border-radius:10px; padding:16px; text-align:center; margin-bottom:16px; }
+        .auth-required h4 { font-size: 22px; margin-bottom: 6px; color: var(--primary); }
         .auth-required p { font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
         .auth-actions { display:flex; gap:10px; justify-content:center; }
-        .btn-auth { padding: 10px 14px; border-radius: 8px; border: none; color: #fff; font-weight: 600; cursor: pointer; }
+        .btn-auth { padding: 10px 14px; border-radius: 8px; border: none; color: #fff; font-weight: 600; cursor: pointer; transition: background 0.2s ease, transform 0.2s ease; }
+        .btn-auth:hover { transform: translateY(-1px); }
         .btn-auth.login { background: var(--primary); }
         .btn-auth.register { background: var(--secondary); }
 
         @media (max-width: 768px) {
-            .header-brand { flex-direction: column; text-align: center; }
+            body { background-attachment: scroll; }
+            .header-inner { flex-direction: column; align-items: stretch; }
+            .header-brand { flex-direction: column; text-align: center; justify-content: center; }
             .gym-logo { width: 110px; max-width: 110px; max-height: 110px; }
+            .session-box { justify-content: center; }
+            .content-layout { grid-template-columns: 1fr; }
+            .quick-menu { order: 2; }
         }
     </style>
 </head>
-<body>
+<body class="bg-version-b">
     <header class="header">
-        <div class="header-brand">
-            <img id="gym-logo" class="gym-logo" src="" alt="Logo">
-            <div>
-                <h1 id="gym-name">GymIA</h1>
-                <p id="gym-contact">📍 Av. Libertador 1234, Buenos Aires | 📞 +54 11 1234-5678</p>
+        <div class="header-inner">
+            <div class="header-brand">
+                <img id="gym-logo" class="gym-logo" src="" alt="Logo">
+                <div>
+                    <h1 id="gym-name">GymIA</h1>
+                    <p id="gym-contact">📍 Av. Libertador 1234, Buenos Aires | 📞 +54 11 1234-5678</p>
+                </div>
+            </div>
+            <div class="session-box">
+                <div class="session-avatar" id="reservation-user-avatar">?</div>
+                <div class="session-meta">
+                    <div class="session-name" id="reservation-user-name">Invitado</div>
+                    <div class="session-plan" id="reservation-user-plan">Iniciá sesión para reservar</div>
+                </div>
+                <div class="session-actions">
+                    <button type="button" id="reservation-login-action" class="btn-session login" onclick="loginFromReservation('login')">Iniciar sesión</button>
+                    <button type="button" id="reservation-logout-action" class="btn-session logout" onclick="logoutFromReservations()">Cerrar sesión</button>
+                </div>
             </div>
         </div>
     </header>
 
     <div class="container">
-        <h2 style="font-family:'Barlow Condensed',sans-serif; font-size:24px; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
-        <div id="classes-container">
-            <p style="text-align:center; color:var(--text-muted); padding:40px;">Cargando clases...</p>
+        <div class="content-layout guest-mode" id="reservation-content-layout">
+            <aside class="quick-menu" id="reservation-quick-menu">
+                <h3>MENU</h3>
+                <button type="button" class="quick-btn" data-feature="clases" onclick="openReservationFeature('clases', this)">🏋️ Clases</button>
+                <button type="button" class="quick-btn" data-feature="gymia" onclick="openReservationFeature('gymia', this)">🤖 GymIA Chat <span class="quick-badge">IA</span></button>
+                <button type="button" class="quick-btn" data-feature="turnos" onclick="openReservationFeature('turnos', this)">📅 Mis turnos</button>
+                <button type="button" class="quick-btn" data-feature="perfil" onclick="openReservationFeature('perfil', this)">⚙️ Perfil</button>
+            </aside>
+            <section>
+                <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
+                <div id="classes-container">
+                    <p style="text-align:center; color:var(--text-muted); padding:40px;">Cargando clases...</p>
+                </div>
+                <div id="reservation-feature-panel" class="feature-panel"></div>
+            </section>
         </div>
     </div>
 

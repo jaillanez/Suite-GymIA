@@ -119,6 +119,8 @@ Cada gimnasio (admin) tiene su propia configuración en la tabla `gym_settings`:
 
 13. **Roadmap por fases**: Usar `docs/ROADMAP_FASES.md` como referencia para retomar implementaciones por etapas.
 
+14. **Workflow operativo (local-first)**: Implementar y validar cambios en local primero; desplegar a servidor por lotes/hitos definidos.
+
 ## Credenciales de Prueba
 
 - **Admin principal**: admin@gymia.com / admin123
@@ -140,7 +142,7 @@ Cada gimnasio (admin) tiene su propia configuración en la tabla `gym_settings`:
 
 ## Pendientes Conocidos
 
-- [x] Frontend de reservas refleja clases creadas en Administración > Horarios
+- [x] Frontend de reservas refleja clases creadas en Administración > Configuración de clases
 - [ ] Frontend de reservas: logo/branding por subdominio en todos los escenarios
 - [ ] Validación de subdominios duplicados
 - [ ] Sistema de facturación completo
@@ -666,8 +668,13 @@ Actuá como arquitecto y desarrollador senior de una plataforma fitness enterpri
 
 ## Changelog Reciente
 
+- 2026-03-30: Se establece workflow local-first: cambios en local y despliegues periódicos al servidor.
+- 2026-03-30: Turnos reforzados: edición/eliminación de clases en admin, eliminación forzada con limpieza de reservas asociadas y cálculo de cupos/waitlist incluyendo reservas públicas.
+- 2026-03-30: Turnos de socio unificados: `/api/schedules` ahora consolida `Schedule` legacy + `ClassBooking` + `PublicClassBooking` sin duplicados por sesión.
+- 2026-03-30: Multi-tenant reforzado en admin/registro/facturación: usuarios/dashboard/invoices filtrados por gimnasio, registro exige gimnasio, endpoint público `GET /api/auth/gyms`, y select de gimnasio en registro y facturación.
+- 2026-03-30: UI admin actualizada: `Horarios` renombrado a `Configuración de clases`; copy de URL de reservas compatible con HTTP sin `navigator.clipboard`.
 - 2026-03-30: Backend consolidado en `backend/main_api` y `backend/facturacion_api`; `docker/` queda como infraestructura.
 - 2026-03-30: Frontend web migrado a DDD modular en `docker/html/app/` (Fase 2 de arquitectura frontend completada).
 - 2026-03-30: Fase 0 implementada (timeouts frontend, errores consistentes, `correlation_id`, `/api/v1/health`).
 - 2026-03-30: Fase 1 implementada (permisos admin/cliente, idempotencia en pagos/reservas, sesiones con cupos y waitlist, freeze/reactivate de suscripción).
-- 2026-03-30: Reservas públicas conectadas a clases creadas en Administración > Horarios.
+- 2026-03-30: Reservas públicas conectadas a clases creadas en Administración > Configuración de clases.

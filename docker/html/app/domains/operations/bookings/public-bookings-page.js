@@ -6,6 +6,7 @@ import { clearSession, getToken } from "../../../core/auth/session.js";
 let selectedClass = null;
 let classesData = null;
 let currentUser = null;
+let currentSubdomain = "fitcenter";
 
 const PENDING_BOOKING_KEY = "gymia_pending_booking";
 
@@ -92,12 +93,20 @@ async function submitBooking(event) {
     return;
   }
 
+  const user = await ensureCurrentUser();
+  if (!user) {
+    persistPendingBooking();
+    redirectToAuth("login");
+    return;
+  }
+
   const payload = {
     session_id: selectedClass.sessionId,
     class_type: selectedClass.type,
     day: selectedClass.day,
     time: selectedClass.time,
-    client_name: currentUser?.name || undefined,
+    subdomain: currentSubdomain,
+    client_name: user?.name || undefined,
     client_phone: document.getElementById("client-phone").value,
   };
 
@@ -155,15 +164,24 @@ function persistPendingBooking() {
 }
 
 async function hydrateBookingUser() {
-  if (currentUser) {
-    document.getElementById("client-name").value = currentUser.name || "";
-    document.getElementById("client-email").value = currentUser.email || "";
+  const user = await ensureCurrentUser();
+  if (!user) {
     return;
+  }
+
+  document.getElementById("client-name").value = user.name || "";
+  document.getElementById("client-email").value = user.email || "";
+}
+
+async function ensureCurrentUser(forceReload = false) {
+  if (currentUser && !forceReload) {
+    return currentUser;
   }
 
   const token = getToken();
   if (!token) {
-    return;
+    currentUser = null;
+    return null;
   }
 
   const response = await fetch("/api/auth/me", {
@@ -174,12 +192,439 @@ async function hydrateBookingUser() {
     if (response.status === 401) {
       clearSession();
     }
-    return;
+    currentUser = null;
+    return null;
   }
 
   currentUser = await response.json();
-  document.getElementById("client-name").value = currentUser.name || "";
-  document.getElementById("client-email").value = currentUser.email || "";
+  return currentUser;
+}
+
+async function updateSessionPanel() {
+  const user = await ensureCurrentUser(true);
+  const avatar = document.getElementById("reservation-user-avatar");
+  const name = document.getElementById("reservation-user-name");
+  const plan = document.getElementById("reservation-user-plan");
+  const loginButton = document.getElementById("reservation-login-action");
+  const logoutButton = document.getElementById("reservation-logout-action");
+  const quickMenu = document.getElementById("reservation-quick-menu");
+  const contentLayout = document.getElementById("reservation-content-layout");
+  const panel = document.getElementById("reservation-feature-panel");
+
+  if (!user) {
+    avatar.textContent = "?";
+    name.textContent = "Invitado";
+    plan.textContent = "Iniciá sesión para reservar";
+    loginButton.style.display = "inline-flex";
+    logoutButton.style.display = "none";
+    quickMenu.style.display = "none";
+    contentLayout?.classList.add("guest-mode");
+    panel?.classList.remove("show");
+    if (panel) {
+      panel.innerHTML = "";
+    }
+    setQuickMenuActive("");
+    return;
+  }
+
+  const initials = user.avatar_initials || (user.name || "U").slice(0, 2).toUpperCase();
+  avatar.textContent = initials;
+  name.textContent = user.name || user.email || "Usuario";
+  plan.textContent = user.role === "admin" ? "Administrador" : (user.plan_status === "active" ? "Plan Activo" : "Sin plan");
+  loginButton.style.display = "none";
+  logoutButton.style.display = "inline-flex";
+  quickMenu.style.display = "block";
+  contentLayout?.classList.remove("guest-mode");
+}
+
+function logoutFromReservations() {
+  clearSession();
+  currentUser = null;
+  const panel = document.getElementById("reservation-feature-panel");
+  if (panel) {
+    panel.classList.remove("show");
+    panel.innerHTML = "";
+  }
+  document.querySelectorAll(".quick-btn").forEach((button) => button.classList.remove("active"));
+  updateSessionPanel();
+  closeModal();
+  window.setTimeout(() => {
+    window.location.reload();
+  }, 30);
+}
+
+function escapeHtml(value) {
+  return String(value || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+async function fetchWithToken(endpoint, options = {}) {
+  const token = getToken();
+  if (!token) {
+    return { ok: false, status: 401, payload: { error: "Sin sesión" } };
+  }
+
+  const response = await fetch(`/api${endpoint}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+      ...(options.headers || {}),
+    },
+  });
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (_error) {
+    payload = null;
+  }
+  return { ok: response.ok, status: response.status, payload };
+}
+
+function renderFeaturePanel(contentHtml) {
+  const panel = document.getElementById("reservation-feature-panel");
+  if (!panel) {
+    return;
+  }
+  panel.innerHTML = contentHtml;
+  panel.classList.add("show");
+}
+
+function setQuickMenuActive(feature) {
+  document.querySelectorAll(".quick-btn").forEach((button) => {
+    const isActive = button.dataset.feature === feature;
+    button.classList.toggle("active", isActive);
+  });
+}
+
+function toggleReservationView(view) {
+  const classesTitle = document.getElementById("reservation-classes-title");
+  const classesContainer = document.getElementById("classes-container");
+  const panel = document.getElementById("reservation-feature-panel");
+  const showClasses = view === "clases";
+
+  if (classesTitle) {
+    classesTitle.style.display = showClasses ? "block" : "none";
+  }
+  if (classesContainer) {
+    classesContainer.style.display = showClasses ? "block" : "none";
+  }
+
+  if (showClasses) {
+    panel?.classList.remove("show");
+    if (panel) {
+      panel.innerHTML = "";
+    }
+  } else {
+    panel?.classList.add("show");
+  }
+}
+
+async function renderTurnosFeature() {
+  renderFeaturePanel('<h3>Mis turnos</h3><p class="feature-note">Cargando tus reservas...</p>');
+  const result = await fetchWithToken("/schedules");
+  if (!result.ok) {
+    renderFeaturePanel('<h3>Mis turnos</h3><p class="feature-note">No se pudieron cargar tus turnos.</p>');
+    return;
+  }
+
+  const schedules = result.payload?.schedules || [];
+  if (!schedules.length) {
+    renderFeaturePanel('<h3>Mis turnos</h3><p class="feature-note">No tenés turnos reservados por ahora.</p>');
+    return;
+  }
+
+  const items = schedules
+    .map((schedule) => `
+      <div class="feature-item">
+        <strong>${escapeHtml(schedule.class_type)}</strong>
+        <span>${escapeHtml(new Date(schedule.date).toLocaleString("es-AR"))} · ${escapeHtml(schedule.instructor || "Instructor por definir")} · ${escapeHtml(schedule.room || "Sala")}</span>
+      </div>
+    `)
+    .join("");
+
+  renderFeaturePanel(`<h3>Mis turnos</h3><div class="feature-list">${items}</div>`);
+}
+
+async function renderPerfilFeature() {
+  const user = await ensureCurrentUser(true);
+  if (!user) {
+    renderFeaturePanel('<h3>Perfil</h3><p class="feature-note">Iniciá sesión para ver tu perfil.</p>');
+    return;
+  }
+
+  const formatMemberDate = (dateValue) => {
+    if (!dateValue) {
+      return "No definido";
+    }
+    const parsed = new Date(dateValue);
+    if (Number.isNaN(parsed.getTime())) {
+      return "No definido";
+    }
+    return parsed.toLocaleDateString("es-AR", { day: "numeric", month: "short", year: "numeric" });
+  };
+
+  renderFeaturePanel(`
+    <h3>Perfil</h3>
+    <form id="reservation-profile-form" style="max-width:560px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Nombre</label>
+          <input type="text" id="reservation-perfil-nombre" value="${escapeHtml(user.name || "")}" style="width:100%; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Apellido</label>
+          <input type="text" id="reservation-perfil-apellido" value="${escapeHtml(user.last_name || "")}" style="width:100%; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+      </div>
+
+      <div style="margin-top:12px;">
+        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Email</label>
+        <input type="email" id="reservation-perfil-email" value="${escapeHtml(user.email || "")}" readonly style="width:100%; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px; color:var(--text-muted); font-size:14px; outline:none;">
+      </div>
+
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; margin-top:12px;">
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Peso (kg)</label>
+          <input type="number" step="0.1" id="reservation-perfil-peso" value="${escapeHtml(user.current_weight || "")}" placeholder="70.5" style="width:100%; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Peso meta (kg)</label>
+          <input type="number" step="0.1" id="reservation-perfil-peso-meta" value="${escapeHtml(user.target_weight || "")}" placeholder="65" style="width:100%; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Altura (m)</label>
+          <input type="number" step="0.01" id="reservation-perfil-altura" value="${escapeHtml(user.height || "")}" placeholder="1.75" style="width:100%; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+      </div>
+
+      <div id="reservation-perfil-mensaje" class="feature-message" style="margin-top:12px;"></div>
+      <button type="submit" class="feature-action" style="margin-top:4px;">💾 Guardar cambios</button>
+    </form>
+
+    <div style="margin-top:18px; padding:14px; background:var(--bg); border-radius:12px; max-width:560px; border:1px solid var(--border);">
+      <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:600; margin-bottom:10px;">Información de cuenta</div>
+      <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--border);">
+        <span style="color:var(--text-muted);">Plan</span>
+        <span style="font-weight:600;">${escapeHtml(user.plan || "No definido")}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--border);">
+        <span style="color:var(--text-muted);">Estado</span>
+        <span style="font-weight:600; color:${user.plan_status === "active" ? "#4ecdc4" : "#ff6b6b"};">${user.plan_status === "active" ? "✓ Activo" : "⏳ Inactivo"}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; padding:8px 0;">
+        <span style="color:var(--text-muted);">Miembro desde</span>
+        <span style="font-weight:600;">${escapeHtml(formatMemberDate(user.membership_start))}</span>
+      </div>
+    </div>
+
+    <div style="margin-top:18px; padding:14px; background:var(--bg); border-radius:12px; max-width:560px; border:1px solid var(--border);">
+      <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:600; margin-bottom:10px;">Cambiar contraseña</div>
+      <form id="reservation-password-form" style="display:grid; gap:10px;">
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Contraseña actual</label>
+          <input type="password" id="reservation-password-actual" placeholder="Ingresá tu contraseña actual" style="width:100%; padding:12px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Nueva contraseña</label>
+          <input type="password" id="reservation-password-nueva" placeholder="Mínimo 3 caracteres" style="width:100%; padding:12px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Repetir nueva contraseña</label>
+          <input type="password" id="reservation-password-confirmar" placeholder="Repetí la nueva contraseña" style="width:100%; padding:12px; background:var(--bg2); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+        </div>
+        <div id="reservation-password-mensaje" class="feature-message"></div>
+        <button type="submit" class="feature-action">🔐 Actualizar contraseña</button>
+      </form>
+    </div>
+  `);
+
+  const profileForm = document.getElementById("reservation-profile-form");
+  const profileMessage = document.getElementById("reservation-perfil-mensaje");
+  const passwordForm = document.getElementById("reservation-password-form");
+  const passwordMessage = document.getElementById("reservation-password-mensaje");
+
+  profileForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    profileMessage.textContent = "⏳ Guardando cambios...";
+
+    const payload = {
+      name: document.getElementById("reservation-perfil-nombre")?.value || "",
+      last_name: document.getElementById("reservation-perfil-apellido")?.value || "",
+      current_weight: parseFloat(document.getElementById("reservation-perfil-peso")?.value || "") || null,
+      target_weight: parseFloat(document.getElementById("reservation-perfil-peso-meta")?.value || "") || null,
+      height: parseFloat(document.getElementById("reservation-perfil-altura")?.value || "") || null,
+    };
+
+    const result = await fetchWithToken("/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+
+    if (!result.ok) {
+      profileMessage.textContent = result.payload?.error || "✗ No se pudieron guardar los cambios.";
+      return;
+    }
+
+    profileMessage.textContent = "✓ Cambios guardados correctamente.";
+    await ensureCurrentUser(true);
+    await updateSessionPanel();
+  });
+
+  passwordForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const currentPassword = document.getElementById("reservation-password-actual")?.value || "";
+    const newPassword = document.getElementById("reservation-password-nueva")?.value || "";
+    const confirmPassword = document.getElementById("reservation-password-confirmar")?.value || "";
+
+    passwordMessage.textContent = "⏳ Actualizando contraseña...";
+
+    const result = await fetchWithToken("/profile/change-password", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+        confirm_password: confirmPassword,
+      }),
+    });
+
+    if (!result.ok) {
+      passwordMessage.textContent = result.payload?.error || "✗ No se pudo actualizar la contraseña.";
+      return;
+    }
+
+    passwordMessage.textContent = result.payload?.message || "✓ Contraseña actualizada correctamente.";
+    document.getElementById("reservation-password-actual").value = "";
+    document.getElementById("reservation-password-nueva").value = "";
+    document.getElementById("reservation-password-confirmar").value = "";
+  });
+}
+
+async function renderChatFeature() {
+  renderFeaturePanel(`
+    <h3>GymIA Chat</h3>
+    <div id="chat-messages" style="background:var(--bg2); border-radius:12px; padding:20px; min-height:260px; display:flex; flex-direction:column; gap:12px; border:1px solid var(--border);">
+      <div class="chat-bubble">👋 ¡Hola! Soy GymIA, tu asistente de entrenamiento. ¿En qué puedo ayudarte hoy?</div>
+    </div>
+    <div class="chat-quick-actions">
+      <button class="chat-chip" data-chat-quick="Quiero congelar mi plan por 7 días">Congelar plan</button>
+      <button class="chat-chip" data-chat-quick="Cómo reservar una clase">Cómo reservar</button>
+      <button class="chat-chip" data-chat-quick="¿Cómo fortalezco las piernas?">Fortalecer piernas</button>
+      <button class="chat-chip" data-chat-quick="¿Qué dieta me recomendás para musculación?">Dieta musculación</button>
+      <button class="chat-chip" data-chat-quick="Rutina para glúteos y piernas">Glúteos y piernas</button>
+      <button class="chat-chip" data-chat-quick="¿Cómo ganar masa muscular sin lesionarme?">Ganar masa muscular</button>
+    </div>
+    <form id="reservation-chat-form" class="chat-input-row" style="margin-top:16px;">
+      <input class="chat-input" id="gymia-input" type="text" placeholder="Preguntale a GymIA..." required>
+      <button class="chat-send" type="submit">↗</button>
+    </form>
+    <div id="reservation-chat-message" class="feature-message"></div>
+  `);
+
+  const form = document.getElementById("reservation-chat-form");
+  const input = document.getElementById("gymia-input");
+  const message = document.getElementById("reservation-chat-message");
+  const messages = document.getElementById("chat-messages");
+
+  const sendMessage = async (rawText) => {
+    const text = (rawText || "").trim();
+    if (!text) {
+      return;
+    }
+
+    messages.innerHTML += `<div class="chat-bubble user">${escapeHtml(text)}</div>`;
+    const loadingBubble = document.createElement("div");
+    loadingBubble.className = "chat-bubble";
+    loadingBubble.textContent = "⏳ Procesando consulta...";
+    messages.appendChild(loadingBubble);
+    message.textContent = "";
+    messages.scrollTop = messages.scrollHeight;
+
+    const result = await fetchWithToken("/gymia/chat", {
+      method: "POST",
+      body: JSON.stringify({ message: text }),
+    });
+
+    if (!result.ok) {
+      loadingBubble.textContent = result.payload?.error || "❌ No se pudo procesar la consulta.";
+      message.textContent = "";
+      return;
+    }
+
+    loadingBubble.textContent = result.payload?.response || "No pude generar una respuesta.";
+    input.value = "";
+    message.textContent = "";
+    messages.scrollTop = messages.scrollHeight;
+  };
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await sendMessage(input?.value || "");
+  });
+
+  document.querySelectorAll(".chat-chip[data-chat-quick]").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      await sendMessage(chip.dataset.chatQuick || "");
+    });
+  });
+}
+
+async function openReservationFeature(feature, triggerButton) {
+  setQuickMenuActive(feature);
+
+  if (feature === "clases") {
+    toggleReservationView("clases");
+    return;
+  }
+
+  const user = await ensureCurrentUser();
+  if (!user) {
+    toggleReservationView("clases");
+    setQuickMenuActive("clases");
+    redirectToAuth("login");
+    return;
+  }
+
+  toggleReservationView(feature);
+
+  if (feature === "gymia") {
+    await renderChatFeature();
+    return;
+  }
+  if (feature === "perfil") {
+    await renderPerfilFeature();
+    return;
+  }
+  await renderTurnosFeature();
+}
+
+function bindReservationActions() {
+  window.openReservationFeature = openReservationFeature;
+  window.logoutFromReservations = logoutFromReservations;
+
+  const logoutButton = document.getElementById("reservation-logout-action");
+  logoutButton?.addEventListener("click", logoutFromReservations);
+}
+
+async function initSessionAwareUi() {
+  await updateSessionPanel();
+  openReservationFeature("clases");
+}
+
+async function hydrateFromSession() {
+  const user = await ensureCurrentUser();
+  if (!user) {
+    return;
+  }
+
+  document.getElementById("client-name").value = user.name || "";
+  document.getElementById("client-email").value = user.email || "";
 }
 
 function restorePendingBooking() {
@@ -209,6 +654,7 @@ async function loadGymData() {
   try {
     const pathParts = window.location.pathname.split("/").filter((part) => part);
     const subdomain = pathParts[0] || "fitcenter";
+    currentSubdomain = subdomain;
 
     const settings = await apiPublicCall(`/gym/public/${subdomain}`);
     document.getElementById("gym-name").textContent = settings.gym_name || "Mi Gimnasio";
@@ -223,14 +669,7 @@ async function loadGymData() {
       document.getElementById("gym-logo").style.display = "block";
     }
 
-    if (settings.primary_color) {
-      document.documentElement.style.setProperty("--primary", settings.primary_color);
-    }
-    if (settings.secondary_color) {
-      document.documentElement.style.setProperty("--secondary", settings.secondary_color);
-    }
-
-    classesData = await apiPublicCall("/gym/classes");
+    classesData = await apiPublicCall(`/gym/classes?subdomain=${encodeURIComponent(subdomain)}`);
     renderClasses();
   } catch (_error) {
     document.getElementById("classes-container").innerHTML =
@@ -243,7 +682,10 @@ function init() {
   window.closeModal = closeModal;
   window.submitBooking = submitBooking;
   window.loginFromReservation = redirectToAuth;
+  bindReservationActions();
   loadGymData();
+  initSessionAwareUi();
+  hydrateFromSession();
   restorePendingBooking();
 }
 
