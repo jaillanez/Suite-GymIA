@@ -7,6 +7,8 @@ let selectedClass = null;
 let classesData = null;
 let currentUser = null;
 let currentSubdomain = "fitcenter";
+let selectedDate = "";
+let selectedClassType = "all";
 
 const PENDING_BOOKING_KEY = "gymia_pending_booking";
 
@@ -15,8 +17,26 @@ function renderClasses() {
   const days = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
   const today = new Date().getDay();
 
+  const targetDay = selectedDate ? getWeekDayFromIsoDate(selectedDate) : null;
+  const hasTypeFilter = selectedClassType !== "all";
+
   let html = "";
   classesData?.classes?.forEach((dayData) => {
+    if (targetDay !== null && dayData.day !== targetDay) {
+      return;
+    }
+
+    const filteredClasses = (dayData.classes || []).filter((classItem) => {
+      if (!hasTypeFilter) {
+        return true;
+      }
+      return normalizeClassType(classItem.type) === selectedClassType;
+    });
+
+    if (!filteredClasses.length) {
+      return;
+    }
+
     const dayName = days[dayData.day];
     const isToday = dayData.day === today;
 
@@ -25,7 +45,7 @@ function renderClasses() {
         <div class="day-header" style="${isToday ? "background:var(--secondary)" : ""}">
           ${dayName}${isToday ? " (Hoy)" : ""}
         </div>
-        ${dayData.classes
+        ${filteredClasses
           .map(
             (classItem) => `
           <div class="class-item">
@@ -55,7 +75,77 @@ function renderClasses() {
   });
 
   container.innerHTML =
-    html || "<p style='text-align:center; color:var(--text-muted); padding:40px;'>No hay clases programadas</p>";
+    html || "<p style='text-align:center; color:var(--text-muted); padding:40px;'>No hay clases para los filtros seleccionados</p>";
+}
+
+function normalizeClassType(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase();
+}
+
+function getWeekDayFromIsoDate(isoDate) {
+  const [year, month, day] = String(isoDate || "").split("-").map((part) => Number(part));
+  if (!year || !month || !day) {
+    return null;
+  }
+  return new Date(year, month - 1, day).getDay();
+}
+
+function populateClassTypeOptions() {
+  const select = document.getElementById("classes-type-filter");
+  if (!select) {
+    return;
+  }
+
+  const typeMap = new Map();
+  classesData?.classes?.forEach((dayData) => {
+    (dayData.classes || []).forEach((classItem) => {
+      const key = normalizeClassType(classItem.type);
+      if (!key || typeMap.has(key)) {
+        return;
+      }
+      typeMap.set(key, classItem.type);
+    });
+  });
+
+  const options = [
+    '<option value="all">Todas las clases</option>',
+    ...Array.from(typeMap.entries())
+      .sort((a, b) => a[1].localeCompare(b[1], "es"))
+      .map(([value, label]) => `<option value="${value}">${label}</option>`),
+  ];
+
+  select.innerHTML = options.join("");
+  select.value = selectedClassType;
+}
+
+function bindClassFilters() {
+  const dateInput = document.getElementById("classes-date-filter");
+  const typeSelect = document.getElementById("classes-type-filter");
+  const clearButton = document.getElementById("classes-clear-filters");
+
+  dateInput?.addEventListener("change", () => {
+    selectedDate = dateInput.value || "";
+    renderClasses();
+  });
+
+  typeSelect?.addEventListener("change", () => {
+    selectedClassType = typeSelect.value || "all";
+    renderClasses();
+  });
+
+  clearButton?.addEventListener("click", () => {
+    selectedDate = "";
+    selectedClassType = "all";
+    if (dateInput) {
+      dateInput.value = "";
+    }
+    if (typeSelect) {
+      typeSelect.value = "all";
+    }
+    renderClasses();
+  });
 }
 
 function openModal(type, day, time, instructor, available, sessionId = null) {
@@ -304,6 +394,7 @@ function setQuickMenuActive(feature) {
 
 function toggleReservationView(view) {
   const classesTitle = document.getElementById("reservation-classes-title");
+  const classesFilters = document.getElementById("classes-filters");
   const classesContainer = document.getElementById("classes-container");
   const panel = document.getElementById("reservation-feature-panel");
   const showClasses = view === "clases";
@@ -313,6 +404,9 @@ function toggleReservationView(view) {
   }
   if (classesContainer) {
     classesContainer.style.display = showClasses ? "block" : "none";
+  }
+  if (classesFilters) {
+    classesFilters.style.display = showClasses ? "grid" : "none";
   }
 
   if (showClasses) {
@@ -670,6 +764,7 @@ async function loadGymData() {
     }
 
     classesData = await apiPublicCall(`/gym/classes?subdomain=${encodeURIComponent(subdomain)}`);
+    populateClassTypeOptions();
     renderClasses();
   } catch (_error) {
     document.getElementById("classes-container").innerHTML =
@@ -683,6 +778,7 @@ function init() {
   window.submitBooking = submitBooking;
   window.loginFromReservation = redirectToAuth;
   bindReservationActions();
+  bindClassFilters();
   loadGymData();
   initSessionAwareUi();
   hydrateFromSession();

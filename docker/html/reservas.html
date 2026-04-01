@@ -132,6 +132,15 @@
         .btn-auth:hover { transform: translateY(-1px); }
         .btn-auth.login { background: var(--primary); }
         .btn-auth.register { background: var(--secondary); }
+        .classes-filters { display:grid; grid-template-columns: 1fr 1fr auto; gap: 10px; margin-bottom: 16px; }
+        .filter-control { display:flex; flex-direction:column; gap:6px; }
+        .filter-control label { font-size: 12px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; }
+        .filter-control input,
+        .filter-control select { width:100%; padding: 10px 12px; border:1px solid var(--border); border-radius: 10px; background: #ffffff; color: var(--text); font-size: 13px; }
+        .filter-control input:focus,
+        .filter-control select:focus { outline:none; border-color: var(--secondary); }
+        .btn-filter-clear { align-self: end; height: 40px; padding: 0 14px; border:1px solid var(--border); border-radius: 10px; background: #f2f2f2; color: var(--text); cursor:pointer; font-weight: 600; }
+        .btn-filter-clear:hover { background: #e8ecef; }
 
         @media (max-width: 768px) {
             body { background-attachment: scroll; }
@@ -141,6 +150,8 @@
             .session-box { justify-content: center; }
             .content-layout { grid-template-columns: 1fr; }
             .quick-menu { order: 2; }
+            .classes-filters { grid-template-columns: 1fr; }
+            .btn-filter-clear { width: 100%; }
         }
     </style>
 </head>
@@ -179,6 +190,19 @@
             </aside>
             <section>
                 <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
+                <div id="classes-filters" class="classes-filters">
+                    <div class="filter-control">
+                        <label for="classes-date-filter">Buscar por día</label>
+                        <input type="date" id="classes-date-filter">
+                    </div>
+                    <div class="filter-control">
+                        <label for="classes-type-filter">Tipo de clase</label>
+                        <select id="classes-type-filter">
+                            <option value="all">Todas las clases</option>
+                        </select>
+                    </div>
+                    <button type="button" id="classes-clear-filters" class="btn-filter-clear">Limpiar filtros</button>
+                </div>
                 <div id="classes-container">
                     <p style="text-align:center; color:var(--text-muted); padding:40px;">Cargando clases...</p>
                 </div>
