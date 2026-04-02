@@ -295,6 +295,8 @@ async function updateSessionPanel() {
   const avatar = document.getElementById("reservation-user-avatar");
   const name = document.getElementById("reservation-user-name");
   const plan = document.getElementById("reservation-user-plan");
+  const credits = document.getElementById("reservation-user-credits");
+  const expiry = document.getElementById("reservation-user-expiry");
   const loginButton = document.getElementById("reservation-login-action");
   const logoutButton = document.getElementById("reservation-logout-action");
   const quickMenu = document.getElementById("reservation-quick-menu");
@@ -305,6 +307,12 @@ async function updateSessionPanel() {
     avatar.textContent = "?";
     name.textContent = "Invitado";
     plan.textContent = "Iniciá sesión para reservar";
+    if (credits) {
+      credits.textContent = "";
+    }
+    if (expiry) {
+      expiry.textContent = "";
+    }
     loginButton.style.display = "inline-flex";
     logoutButton.style.display = "none";
     quickMenu.style.display = "none";
@@ -321,6 +329,14 @@ async function updateSessionPanel() {
   avatar.textContent = initials;
   name.textContent = user.name || user.email || "Usuario";
   plan.textContent = user.role === "admin" ? "Administrador" : (user.plan_status === "active" ? "Plan Activo" : "Sin plan");
+  const availableCredits = Number(user.class_credits ?? 0);
+  const totalCredits = Number(user.class_credits_total ?? availableCredits);
+  if (credits) {
+    credits.textContent = `Cantidad de clases  ${availableCredits}/${totalCredits}`;
+  }
+  if (expiry) {
+    expiry.textContent = `Vencimiento  ${user.class_credits_until ? new Date(user.class_credits_until).toLocaleDateString("es-AR") : "-"}`;
+  }
   loginButton.style.display = "none";
   logoutButton.style.display = "inline-flex";
   quickMenu.style.display = "block";
@@ -427,22 +443,59 @@ async function renderTurnosFeature() {
     return;
   }
 
-  const schedules = result.payload?.schedules || [];
-  if (!schedules.length) {
-    renderFeaturePanel('<h3>Mis turnos</h3><p class="feature-note">No tenés turnos reservados por ahora.</p>');
-    return;
-  }
+  const upcomingSchedules = result.payload?.upcoming_schedules || result.payload?.schedules || [];
+  const historySchedules = result.payload?.history_schedules || [];
 
-  const items = schedules
-    .map((schedule) => `
-      <div class="feature-item">
-        <strong>${escapeHtml(schedule.class_type)}</strong>
-        <span>${escapeHtml(new Date(schedule.date).toLocaleString("es-AR"))} · ${escapeHtml(schedule.instructor || "Instructor por definir")} · ${escapeHtml(schedule.room || "Sala")}</span>
-      </div>
-    `)
+  const statusMeta = (status) => {
+    const normalized = String(status || "").toLowerCase();
+    if (normalized === "consumido") {
+      return { label: "Consumido", color: "var(--success)", bg: "rgba(34,197,94,0.15)" };
+    }
+    if (normalized === "waitlist") {
+      return { label: "Espera", color: "var(--orange)", bg: "rgba(230,138,0,0.15)" };
+    }
+    if (normalized === "cancelled") {
+      return { label: "Cancelado", color: "var(--danger)", bg: "rgba(255,107,107,0.15)" };
+    }
+    return { label: "Confirmado", color: "var(--teal)", bg: "rgba(26,95,102,0.15)" };
+  };
+
+  const renderList = (schedules) => schedules
+    .map((schedule) => {
+      const meta = statusMeta(schedule.status);
+      return `
+        <div class="feature-item" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <div style="min-width:0;">
+            <strong>${escapeHtml(schedule.class_type)}</strong>
+            <span>${escapeHtml(new Date(schedule.date).toLocaleString("es-AR"))} · ${escapeHtml(schedule.instructor || "Instructor por definir")} · ${escapeHtml(schedule.room || "Sala")}</span>
+          </div>
+          <span style="white-space:nowrap; padding:4px 10px; border-radius:20px; font-size:11px; font-weight:700; background:${meta.bg}; color:${meta.color};">${meta.label}</span>
+        </div>
+      `;
+    })
     .join("");
 
-  renderFeaturePanel(`<h3>Mis turnos</h3><div class="feature-list">${items}</div>`);
+  const upcomingBlock = upcomingSchedules.length
+    ? renderList(upcomingSchedules)
+    : '<p style="color:var(--text-muted);">No tenés turnos reservados por ahora.</p>';
+
+  const historyBlock = historySchedules.length
+    ? renderList(historySchedules)
+    : '<p style="color:var(--text-muted);">No hay turnos consumidos o pasados en los últimos 180 días.</p>';
+
+  renderFeaturePanel(`
+    <h3>Mis turnos</h3>
+    <div style="display:grid; gap:12px;">
+      <div style="padding:12px; border:1px solid var(--border); border-radius:10px; background:var(--bg3);">
+        <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:700; margin-bottom:8px;">Próximos turnos</div>
+        <div class="feature-list">${upcomingBlock}</div>
+      </div>
+      <div style="padding:12px; border:1px solid var(--border); border-radius:10px; background:var(--bg3);">
+        <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:700; margin-bottom:8px;">Historial (últimos 180 días)</div>
+        <div class="feature-list">${historyBlock}</div>
+      </div>
+    </div>
+  `);
 }
 
 async function renderPerfilFeature() {
@@ -669,6 +722,21 @@ async function renderChatFeature() {
   });
 }
 
+function renderFacturacionFeature() {
+  renderFeaturePanel(`
+    <h3>Facturación</h3>
+    <p class="feature-note">Vista embebida de facturación de la plataforma principal.</p>
+    <div style="border:1px solid var(--border); border-radius:12px; overflow:hidden; background:var(--card); min-height:640px;">
+      <iframe
+        src="/facturacion.html"
+        title="Facturación"
+        style="width:100%; height:72vh; min-height:640px; border:none; background:transparent;"
+        loading="lazy"
+      ></iframe>
+    </div>
+  `);
+}
+
 async function openReservationFeature(feature, triggerButton) {
   setQuickMenuActive(feature);
 
@@ -693,6 +761,10 @@ async function openReservationFeature(feature, triggerButton) {
   }
   if (feature === "perfil") {
     await renderPerfilFeature();
+    return;
+  }
+  if (feature === "facturacion") {
+    renderFacturacionFeature();
     return;
   }
   await renderTurnosFeature();

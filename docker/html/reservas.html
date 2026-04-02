@@ -170,6 +170,8 @@
                 <div class="session-meta">
                     <div class="session-name" id="reservation-user-name">Invitado</div>
                     <div class="session-plan" id="reservation-user-plan">Iniciá sesión para reservar</div>
+                    <div class="session-plan" id="reservation-user-credits"></div>
+                    <div class="session-plan" id="reservation-user-expiry"></div>
                 </div>
                 <div class="session-actions">
                     <button type="button" id="reservation-login-action" class="btn-session login" onclick="loginFromReservation('login')">Iniciar sesión</button>
@@ -187,6 +189,7 @@
                 <button type="button" class="quick-btn" data-feature="gymia" onclick="openReservationFeature('gymia', this)">🤖 GymIA Chat <span class="quick-badge">IA</span></button>
                 <button type="button" class="quick-btn" data-feature="turnos" onclick="openReservationFeature('turnos', this)">📅 Mis turnos</button>
                 <button type="button" class="quick-btn" data-feature="perfil" onclick="openReservationFeature('perfil', this)">⚙️ Perfil</button>
+                <button type="button" class="quick-btn" data-feature="facturacion" onclick="openReservationFeature('facturacion', this)">💳 Facturación</button>
             </aside>
             <section>
                 <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>

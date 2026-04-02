@@ -344,6 +344,13 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
                   ${user.role === "admin" ? "Admin" : "Cliente"}
                 </span>
               </td>
+              <td style="padding:12px 8px; text-align:center; font-weight:700;">${user.class_credits ?? 0}</td>
+              <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_from ? formatDate(user.class_credits_from) : "-"}</td>
+              <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_until ? formatDate(user.class_credits_until) : "-"}</td>
+              <td style="padding:12px 8px; text-align:right; white-space:nowrap;">
+                <button type="button" class="user-edit-credits-btn" data-user-id="${user.id}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
+                <button type="button" class="user-add-credits-btn" data-user-id="${user.id}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>
+              </td>
             </tr>
           `,
         )
@@ -392,18 +399,138 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
             <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Plan</th>
             <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
             <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Rol</th>
+            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Clases disponibles</th>
+            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Desde</th>
+            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Hasta</th>
+            <th style="text-align:right; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Acciones</th>
           </tr>
         </thead>
         <tbody id="admin-users-table-body">
           ${renderUsersRows(usersData.users)}
         </tbody>
       </table>
+
+      <div id="admin-add-credits-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.45); z-index:1200; align-items:center; justify-content:center; padding:20px;">
+        <div style="width:100%; max-width:420px; background:var(--card); border:1px solid var(--border); border-radius:14px; box-shadow:0 16px 40px rgba(0,0,0,0.28); overflow:hidden;">
+          <div style="display:flex; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid var(--border);">
+            <h4 style="font-size:14px; margin:0;">Agregar clases manualmente</h4>
+            <button type="button" id="admin-add-credits-close" style="border:none; background:transparent; color:var(--text-muted); font-size:20px; cursor:pointer; line-height:1;">×</button>
+          </div>
+          <form id="admin-add-credits-form" style="padding:16px; display:grid; gap:10px;">
+            <div style="font-size:12px; color:var(--text-muted);" id="admin-add-credits-user"></div>
+            <div>
+              <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Cantidad de clases</label>
+              <input id="admin-add-credits-quantity" type="number" min="1" step="1" value="1" style="width:100%; padding:10px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            </div>
+            <div>
+              <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Fecha de vencimiento</label>
+              <input id="admin-add-credits-until" type="date" style="width:100%; padding:10px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            </div>
+            <div id="admin-add-credits-message" style="font-size:12px; color:var(--text-muted); min-height:16px;"></div>
+            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
+              <button type="button" id="admin-add-credits-cancel" style="padding:9px 12px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Cancelar</button>
+              <button type="submit" style="padding:9px 12px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer;">Agregar clases</button>
+            </div>
+          </form>
+        </div>
+      </div>
     `;
 
     const form = document.getElementById("admin-create-client-form");
     const message = document.getElementById("admin-users-message");
     const filterSelect = document.getElementById("admin-users-gym-filter");
     const tableBody = document.getElementById("admin-users-table-body");
+    const addCreditsModal = document.getElementById('admin-add-credits-modal');
+    const addCreditsForm = document.getElementById('admin-add-credits-form');
+    const addCreditsClose = document.getElementById('admin-add-credits-close');
+    const addCreditsCancel = document.getElementById('admin-add-credits-cancel');
+    const addCreditsUser = document.getElementById('admin-add-credits-user');
+    const addCreditsQuantity = document.getElementById('admin-add-credits-quantity');
+    const addCreditsUntil = document.getElementById('admin-add-credits-until');
+    const addCreditsMessage = document.getElementById('admin-add-credits-message');
+
+    const closeAddCreditsModal = () => {
+      if (addCreditsModal) {
+        addCreditsModal.style.display = 'none';
+      }
+      if (addCreditsForm) {
+        addCreditsForm.dataset.userId = '';
+      }
+      if (addCreditsMessage) {
+        addCreditsMessage.textContent = '';
+      }
+    };
+
+    const openAddCreditsModal = (selectedUser) => {
+      if (!addCreditsModal || !addCreditsForm) {
+        return;
+      }
+
+      addCreditsForm.dataset.userId = String(selectedUser.id);
+      if (addCreditsUser) {
+        addCreditsUser.textContent = `Cliente: ${selectedUser.name} ${selectedUser.last_name || ''} (${selectedUser.email})`;
+      }
+      if (addCreditsQuantity) {
+        addCreditsQuantity.value = '1';
+      }
+      if (addCreditsUntil) {
+        addCreditsUntil.value = selectedUser.class_credits_until || '';
+      }
+      if (addCreditsMessage) {
+        addCreditsMessage.textContent = '';
+      }
+
+      addCreditsModal.style.display = 'flex';
+    };
+
+    addCreditsClose?.addEventListener('click', closeAddCreditsModal);
+    addCreditsCancel?.addEventListener('click', closeAddCreditsModal);
+    addCreditsModal?.addEventListener('click', (event) => {
+      if (event.target === addCreditsModal) {
+        closeAddCreditsModal();
+      }
+    });
+
+    addCreditsForm?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const selectedUserId = Number(addCreditsForm.dataset.userId || 0);
+      if (!selectedUserId) {
+        return;
+      }
+
+      const quantity = Number(addCreditsQuantity?.value || 0);
+      const until = (addCreditsUntil?.value || '').trim();
+
+      if (!quantity || quantity <= 0 || !until) {
+        if (addCreditsMessage) {
+          addCreditsMessage.textContent = 'Ingresá cantidad válida y fecha de vencimiento.';
+        }
+        return;
+      }
+
+      if (addCreditsMessage) {
+        addCreditsMessage.textContent = 'Agregando clases...';
+      }
+
+      const response = await apiCall(`/v1/admin/users/${selectedUserId}/class-credits/add`, {
+        method: 'POST',
+        body: JSON.stringify({
+          quantity,
+          class_credits_until: until,
+        }),
+      });
+
+      if (response?.success) {
+        message.textContent = 'Clases agregadas correctamente.';
+        closeAddCreditsModal();
+        await loadAdminUsers();
+        return;
+      }
+
+      if (addCreditsMessage) {
+        addCreditsMessage.textContent = response?.error || 'No se pudieron agregar clases.';
+      }
+    });
 
     filterSelect?.addEventListener("change", () => {
       const selectedGymId = Number(filterSelect.value || 0);
@@ -411,13 +538,71 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
         ? usersData.users.filter((user) => Number(user.gym_settings_id || 0) === selectedGymId)
         : usersData.users;
 
-      if (!filteredUsers.length) {
-        tableBody.innerHTML =
-          '<tr><td colspan="6" style="padding:16px; text-align:center; color:var(--text-muted);">No hay clientes para el gimnasio seleccionado.</td></tr>';
+        if (!filteredUsers.length) {
+          tableBody.innerHTML =
+          '<tr><td colspan="10" style="padding:16px; text-align:center; color:var(--text-muted);">No hay clientes para el gimnasio seleccionado.</td></tr>';
         return;
       }
 
       tableBody.innerHTML = renderUsersRows(filteredUsers);
+    });
+
+    tableBody?.addEventListener('click', async (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) {
+        return;
+      }
+
+      const editButton = target.closest('.user-edit-credits-btn');
+      const addButton = target.closest('.user-add-credits-btn');
+      const selectedUserId = Number((editButton || addButton)?.dataset.userId || 0);
+      if (!selectedUserId) {
+        return;
+      }
+
+      const selectedUser = usersData.users.find((user) => Number(user.id) === selectedUserId);
+      if (!selectedUser) {
+        return;
+      }
+
+      if (editButton) {
+        const classCreditsInput = window.prompt(`Clases disponibles para ${selectedUser.name}:`, String(selectedUser.class_credits ?? 0));
+        if (classCreditsInput === null) {
+          return;
+        }
+
+        const fromInput = window.prompt('Fecha Desde (YYYY-MM-DD, vacío para quitar):', selectedUser.class_credits_from || '');
+        if (fromInput === null) {
+          return;
+        }
+
+        const untilInput = window.prompt('Fecha Hasta (YYYY-MM-DD, vacío para quitar):', selectedUser.class_credits_until || '');
+        if (untilInput === null) {
+          return;
+        }
+
+        const response = await apiCall(`/v1/admin/users/${selectedUserId}/class-credits`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            class_credits: Number(classCreditsInput || 0),
+            class_credits_from: fromInput.trim() || null,
+            class_credits_until: untilInput.trim() || null,
+          }),
+        });
+
+        if (response?.success) {
+          message.textContent = 'Saldo de clases actualizado.';
+          await loadAdminUsers();
+          return;
+        }
+
+        message.textContent = response?.error || 'No se pudo actualizar el saldo de clases.';
+        return;
+      }
+
+      if (addButton) {
+        openAddCreditsModal(selectedUser);
+      }
     });
 
     form?.addEventListener("submit", async (event) => {

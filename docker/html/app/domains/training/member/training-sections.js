@@ -3,6 +3,20 @@
 /** @typedef {import('../../../core/contracts/types.js').ProgressEntry} ProgressEntry */
 
 export function createTrainingSectionHandlers({ apiCall, formatDate }) {
+  function scheduleStatusMeta(status) {
+    const normalized = String(status || '').toLowerCase();
+    if (normalized === 'consumido') {
+      return { label: 'Consumido', className: 'confirmed' };
+    }
+    if (normalized === 'waitlist') {
+      return { label: 'Espera', className: 'pending' };
+    }
+    if (normalized === 'cancelled') {
+      return { label: 'Cancelado', className: 'pending' };
+    }
+    return { label: 'Confirmado', className: 'confirmed' };
+  }
+
   async function loadDashboard() {
     const data = await apiCall('/dashboard');
     if (!data) return;
@@ -82,20 +96,21 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
   async function loadDashboardTurnos() {
     const data = await apiCall('/schedules');
     const container = document.getElementById('dashboard-turnos');
-    if (data?.schedules?.length) {
-      container.innerHTML = data.schedules
+    const upcomingSchedules = data?.upcoming_schedules || data?.schedules || [];
+    if (upcomingSchedules.length) {
+      container.innerHTML = upcomingSchedules
         .slice(0, 3)
         .map(
           (schedule) => `
           <div class="turno-item">
             <div class="turno-dot spinning"></div>
             <div class="turno-info"><div class="turno-name">${schedule.class_type}</div><div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR')}</div></div>
-            <span class="turno-badge confirmed">${schedule.status}</span>
+            <span class="turno-badge confirmed">${scheduleStatusMeta(schedule.status).label}</span>
           </div>
         `,
         )
         .join('');
-      document.getElementById('turnos-badge').textContent = data.schedules.length;
+      document.getElementById('turnos-badge').textContent = upcomingSchedules.length;
     } else {
       container.innerHTML = '<p style="color:var(--text-muted);">No hay turnos reservados</p>';
     }
@@ -124,24 +139,44 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
   async function loadTurnos() {
     const data = await apiCall('/schedules');
     const container = document.getElementById('turnos-lista');
-    if (data?.schedules?.length) {
-      container.innerHTML = data.schedules
-        .map(
-          (schedule) => `
-          <div class="turno-item">
-            <div class="turno-dot spinning"></div>
-            <div class="turno-info">
-              <div class="turno-name">${schedule.class_type}</div>
-              <div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR')} · ${schedule.instructor || ''} · ${schedule.room || ''}</div>
+    const upcomingSchedules = data?.upcoming_schedules || data?.schedules || [];
+    const historySchedules = data?.history_schedules || [];
+
+    const renderSchedules = (schedules) =>
+      schedules
+        .map((schedule) => {
+          const statusMeta = scheduleStatusMeta(schedule.status);
+          return `
+            <div class="turno-item">
+              <div class="turno-dot spinning"></div>
+              <div class="turno-info">
+                <div class="turno-name">${schedule.class_type}</div>
+                <div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR')} · ${schedule.instructor || ''} · ${schedule.room || ''}</div>
+              </div>
+              <span class="turno-badge ${statusMeta.className}">${statusMeta.label}</span>
             </div>
-            <span class="turno-badge confirmed">${schedule.status}</span>
-          </div>
-        `,
-        )
+          `;
+        })
         .join('');
-    } else {
-      container.innerHTML = '<p style="color:var(--text-muted);">No hay turnos reservados</p>';
-    }
+
+    const upcomingBlock = upcomingSchedules.length
+      ? renderSchedules(upcomingSchedules)
+      : '<p style="color:var(--text-muted);">No hay turnos reservados</p>';
+
+    const historyBlock = historySchedules.length
+      ? renderSchedules(historySchedules)
+      : '<p style="color:var(--text-muted);">No hay turnos consumidos o pasados en los últimos 180 días</p>';
+
+    container.innerHTML = `
+      <div style="padding:12px 14px; margin-bottom:10px; border:1px solid var(--border); border-radius:10px; background:var(--bg3);">
+        <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:700; letter-spacing:0.04em; margin-bottom:8px;">Próximos turnos</div>
+        ${upcomingBlock}
+      </div>
+      <div style="padding:12px 14px; border:1px solid var(--border); border-radius:10px; background:var(--bg3);">
+        <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; font-weight:700; letter-spacing:0.04em; margin-bottom:8px;">Historial (últimos 180 días)</div>
+        ${historyBlock}
+      </div>
+    `;
   }
 
   async function loadProgreso() {

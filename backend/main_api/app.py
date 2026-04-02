@@ -104,6 +104,15 @@ def parse_iso_datetime(raw_value):
         return None
 
 
+def parse_iso_date(raw_value):
+    if raw_value in (None, ''):
+        return None
+    try:
+        return datetime.fromisoformat(str(raw_value)).date()
+    except Exception:
+        return None
+
+
 def create_audit_log(action, entity_type, entity_id=None, actor_user_id=None, detail=None):
     log_entry = AuditLog(
         actor_user_id=actor_user_id,
@@ -172,6 +181,10 @@ class User(db.Model):
     current_weight = db.Column(db.Float)
     target_weight = db.Column(db.Float)
     height = db.Column(db.Float)
+    class_credits = db.Column(db.Integer, default=0)
+    class_credits_total = db.Column(db.Integer, default=0)
+    class_credits_from = db.Column(db.Date)
+    class_credits_until = db.Column(db.Date)
     role = db.Column(db.String(20), default='cliente')
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -188,6 +201,7 @@ class GymSettings(db.Model):
     logo_url = db.Column(db.String(500))
     primary_color = db.Column(db.String(7), default='#1a5f66')
     secondary_color = db.Column(db.String(7), default='#e68a00')
+    cancel_without_penalty_hours = db.Column(db.Integer, default=1)
     admin_id = db.Column(db.Integer, db.ForeignKey('users.id'))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -339,6 +353,23 @@ def ensure_schema_updates():
     if 'gym_settings_id' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN gym_settings_id INTEGER'))
         db.session.commit()
+    if 'class_credits' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN class_credits INTEGER DEFAULT 0'))
+        db.session.commit()
+    if 'class_credits_total' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN class_credits_total INTEGER DEFAULT 0'))
+        db.session.commit()
+    if 'class_credits_from' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN class_credits_from DATE'))
+        db.session.commit()
+    if 'class_credits_until' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN class_credits_until DATE'))
+        db.session.commit()
+
+    gym_settings_columns = {col['name'] for col in inspector.get_columns('gym_settings')}
+    if 'cancel_without_penalty_hours' not in gym_settings_columns:
+        db.session.execute(text('ALTER TABLE gym_settings ADD COLUMN cancel_without_penalty_hours INTEGER DEFAULT 1'))
+        db.session.commit()
 
     class_session_columns = {col['name'] for col in inspector.get_columns('class_sessions')}
     if 'gym_settings_id' not in class_session_columns:
@@ -367,6 +398,11 @@ def ensure_schema_updates():
           AND pb.session_id IS NOT NULL
           AND pb.session_id = cs.id
     '''))
+    db.session.execute(text('''
+        UPDATE users
+        SET class_credits_total = COALESCE(class_credits, 0)
+        WHERE class_credits_total IS NULL OR class_credits_total = 0
+    '''))
     db.session.commit()
 
 
@@ -386,6 +422,55 @@ def get_gym_settings_for_subdomain(subdomain):
     if not subdomain:
         return None
     return GymSettings.query.filter_by(gym_subdomain=subdomain).first()
+
+
+def normalize_user_class_credits(user):
+    if not user:
+        return 0
+
+    credits = max(int(user.class_credits or 0), 0)
+    total = max(int(user.class_credits_total or 0), 0)
+    if total < credits:
+        total = credits
+    user.class_credits_total = total
+    today = datetime.utcnow().date()
+
+    if user.class_credits_until and today > user.class_credits_until:
+        user.class_credits = 0
+        return 0
+
+    if user.class_credits_from and today < user.class_credits_from:
+        return 0
+
+    user.class_credits = credits
+    return credits
+
+
+def consume_user_class_credit(user):
+    available = normalize_user_class_credits(user)
+    if available <= 0:
+        return False
+    user.class_credits = max(available - 1, 0)
+    return True
+
+
+def refund_user_class_credit(user):
+    normalize_user_class_credits(user)
+    user.class_credits = max(int(user.class_credits or 0), 0) + 1
+    return user.class_credits
+
+
+def should_refund_credit_on_cancel(session):
+    if not session or not session.starts_at:
+        return False
+
+    settings = GymSettings.query.get(session.gym_settings_id) if session.gym_settings_id else None
+    allowed_hours = 1
+    if settings and settings.cancel_without_penalty_hours is not None:
+        allowed_hours = max(int(settings.cancel_without_penalty_hours), 0)
+
+    hours_until_class = (session.starts_at - datetime.utcnow()).total_seconds() / 3600
+    return hours_until_class >= allowed_hours
 
 
 def resequence_public_waitlist(session_id):
@@ -536,6 +621,11 @@ def login():
     if not user or not bcrypt.check_password_hash(user.password, data.get('password', '')):
         return jsonify({'error': 'Credenciales inválidas'}), 401
     
+    previous_credits = int(user.class_credits or 0)
+    current_credits = normalize_user_class_credits(user)
+    if previous_credits != current_credits:
+        db.session.commit()
+
     token = create_access_token(identity=str(user.id))
     
     return jsonify({
@@ -549,6 +639,8 @@ def login():
             'avatar_initials': user.avatar_initials,
             'plan': user.plan,
             'plan_status': user.plan_status,
+            'class_credits': current_credits,
+            'class_credits_total': int(user.class_credits_total or current_credits),
             'role': user.role or 'cliente'
         }
     })
@@ -563,6 +655,11 @@ def get_current_user():
     if not user:
         return jsonify({'error': 'Usuario no encontrado'}), 404
     
+    previous_credits = int(user.class_credits or 0)
+    current_credits = normalize_user_class_credits(user)
+    if previous_credits != current_credits:
+        db.session.commit()
+
     return jsonify({
         'id': user.id,
         'email': user.email,
@@ -572,6 +669,10 @@ def get_current_user():
         'plan': user.plan,
         'plan_status': user.plan_status,
         'plan_end_date': user.plan_end_date.isoformat() if user.plan_end_date else None,
+        'class_credits': current_credits,
+        'class_credits_total': int(user.class_credits_total or current_credits),
+        'class_credits_from': user.class_credits_from.isoformat() if user.class_credits_from else None,
+        'class_credits_until': user.class_credits_until.isoformat() if user.class_credits_until else None,
         'current_weight': user.current_weight,
         'target_weight': user.target_weight,
         'height': user.height,
@@ -889,22 +990,32 @@ def get_schedules():
 
     now_local = datetime.now()
     now_utc = datetime.utcnow()
+    history_since_local = now_local - timedelta(days=180)
+    history_since_utc = now_utc - timedelta(days=180)
 
     schedules = []
 
     legacy_schedules = Schedule.query.filter(
         Schedule.user_id == user.id,
-        Schedule.date >= now_local
+        Schedule.date >= history_since_local
     ).order_by(Schedule.date).all()
 
     for schedule in legacy_schedules:
+        schedule_date = schedule.date
+        segment = 'history' if schedule_date and schedule_date < now_local else 'upcoming'
+        derived_status = schedule.status or 'confirmed'
+        if segment == 'history' and derived_status == 'confirmed':
+            derived_status = 'consumido'
+
         schedules.append({
             'id': schedule.id,
             'class_type': schedule.class_type,
             'instructor': schedule.instructor,
-            'date': schedule.date.isoformat() if schedule.date else None,
+            'date': schedule_date.isoformat() if schedule_date else None,
             'room': schedule.room,
-            'status': schedule.status,
+            'status': derived_status,
+            'segment': segment,
+            'source': 'legacy_schedule',
             '_key': f'legacy:{schedule.id}',
             '_priority': 0,
         })
@@ -913,19 +1024,27 @@ def get_schedules():
         ClassSession, ClassBooking.session_id == ClassSession.id
     ).filter(
         ClassBooking.user_id == user.id,
-        ClassSession.starts_at >= now_utc,
+        ClassSession.starts_at >= history_since_utc,
         ClassBooking.status.in_(['confirmed', 'waitlist'])
     ).all()
 
     for booking, session in member_bookings:
+        session_date = session.starts_at
+        segment = 'history' if session_date and session_date < now_utc else 'upcoming'
+        derived_status = booking.status
+        if segment == 'history' and booking.status == 'confirmed':
+            derived_status = 'consumido'
+
         rank = 2 if booking.status == 'confirmed' else 1
         schedules.append({
             'id': booking.id,
             'class_type': session.class_type,
             'instructor': session.instructor,
-            'date': session.starts_at.isoformat() if session.starts_at else None,
+            'date': session_date.isoformat() if session_date else None,
             'room': session.room,
-            'status': booking.status,
+            'status': derived_status,
+            'segment': segment,
+            'source': 'member_booking',
             '_key': f'session:{session.id}',
             '_priority': rank,
         })
@@ -934,19 +1053,27 @@ def get_schedules():
         ClassSession, PublicClassBooking.session_id == ClassSession.id
     ).filter(
         PublicClassBooking.client_email == user.email,
-        ClassSession.starts_at >= now_utc,
+        ClassSession.starts_at >= history_since_utc,
         PublicClassBooking.status.in_(['confirmed', 'waitlist'])
     ).all()
 
     for booking, session in public_bookings:
+        session_date = session.starts_at
+        segment = 'history' if session_date and session_date < now_utc else 'upcoming'
+        derived_status = booking.status
+        if segment == 'history' and booking.status == 'confirmed':
+            derived_status = 'consumido'
+
         rank = 1 if booking.status == 'confirmed' else 0
         schedules.append({
             'id': booking.id,
             'class_type': session.class_type,
             'instructor': session.instructor,
-            'date': session.starts_at.isoformat() if session.starts_at else None,
+            'date': session_date.isoformat() if session_date else None,
             'room': session.room,
-            'status': booking.status,
+            'status': derived_status,
+            'segment': segment,
+            'source': 'public_booking',
             '_key': f'session:{session.id}',
             '_priority': rank,
         })
@@ -959,17 +1086,28 @@ def get_schedules():
             deduped[key] = schedule
 
     normalized = list(deduped.values())
-    normalized.sort(key=lambda item: item.get('date') or '')
+    upcoming = [item for item in normalized if item.get('segment') == 'upcoming']
+    history = [item for item in normalized if item.get('segment') == 'history']
 
-    return jsonify({
-        'schedules': [{
+    upcoming.sort(key=lambda item: item.get('date') or '')
+    history.sort(key=lambda item: item.get('date') or '', reverse=True)
+
+    def to_payload(item):
+        return {
             'id': item.get('id'),
             'class_type': item.get('class_type'),
             'instructor': item.get('instructor'),
             'date': item.get('date'),
             'room': item.get('room'),
             'status': item.get('status'),
-        } for item in normalized]
+            'segment': item.get('segment'),
+            'source': item.get('source'),
+        }
+
+    return jsonify({
+        'schedules': [to_payload(item) for item in upcoming],
+        'upcoming_schedules': [to_payload(item) for item in upcoming],
+        'history_schedules': [to_payload(item) for item in history],
     })
 
 
@@ -1266,6 +1404,8 @@ def book_class_session_v1(session_id):
 
     confirmed_count = ClassBooking.query.filter_by(session_id=session_id, status='confirmed').count()
     if confirmed_count < session.capacity:
+        if not consume_user_class_credit(user):
+            return build_error_response('No tenés clases disponibles para reservar', 400, 'validation_error')
         booking = ClassBooking(session_id=session_id, user_id=user.id, status='confirmed')
     else:
         waitlist_position = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').count() + 1
@@ -1305,15 +1445,26 @@ def cancel_class_session_booking_v1(session_id):
     if not booking:
         return build_error_response('Reserva no encontrada', 404, 'not_found')
 
+    session = ClassSession.query.get(session_id)
     was_confirmed = booking.status == 'confirmed'
     db.session.delete(booking)
+
+    refunded = False
+    if was_confirmed and should_refund_credit_on_cancel(session):
+        refund_user_class_credit(user)
+        refunded = True
 
     if was_confirmed:
         promote_next_waitlist_for_session(session_id)
 
-    create_audit_log('class_session_booking_cancelled', 'class_booking', actor_user_id=user.id, detail=f'session_id={session_id}')
+    create_audit_log(
+        'class_session_booking_cancelled',
+        'class_booking',
+        actor_user_id=user.id,
+        detail=f'session_id={session_id};credit_refunded={refunded}',
+    )
     db.session.commit()
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'credit_refunded': refunded})
 
 
 @app.route('/api/access/qr', methods=['GET'])
@@ -1635,6 +1786,14 @@ def get_all_users():
         user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
 
     users = user_query.all()
+    credits_updated = False
+    for user in users:
+        previous = int(user.class_credits or 0)
+        if normalize_user_class_credits(user) != previous:
+            credits_updated = True
+    if credits_updated:
+        db.session.commit()
+
     gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
     return jsonify({
         'users': [{
@@ -1644,6 +1803,10 @@ def get_all_users():
             'email': u.email,
             'plan': u.plan,
             'plan_status': u.plan_status,
+            'class_credits': int(u.class_credits or 0),
+            'class_credits_total': int(u.class_credits_total or u.class_credits or 0),
+            'class_credits_from': u.class_credits_from.isoformat() if u.class_credits_from else None,
+            'class_credits_until': u.class_credits_until.isoformat() if u.class_credits_until else None,
             'role': u.role,
             'gym_settings_id': u.gym_settings_id,
             'gym_name': gyms_by_id[u.gym_settings_id].gym_name if u.gym_settings_id in gyms_by_id else None,
@@ -1743,6 +1906,145 @@ def create_user_as_admin():
             'gym_name': gym_settings.gym_name,
         }
     }), 201
+
+
+@app.route('/api/v1/admin/users/<int:target_user_id>/class-credits', methods=['PATCH'])
+@jwt_required()
+def update_user_class_credits_as_admin(target_user_id):
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+
+    target_user = User.query.get(target_user_id)
+    if not target_user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    if target_user.role == 'admin':
+        return build_error_response('No se puede modificar saldo de clases de un administrador', 400, 'validation_error')
+
+    admin_gym = get_gym_settings_for_user(admin_user)
+    if admin_gym and target_user.gym_settings_id != admin_gym.id:
+        return build_error_response('No podés modificar clientes de otro gimnasio', 403, 'forbidden')
+
+    data = request.json or {}
+
+    if 'class_credits' in data:
+        try:
+            credits = int(data.get('class_credits'))
+        except (TypeError, ValueError):
+            return build_error_response('Cantidad de clases inválida', 400, 'validation_error')
+        if credits < 0:
+            return build_error_response('La cantidad de clases no puede ser negativa', 400, 'validation_error')
+        target_user.class_credits = credits
+        if 'class_credits_total' not in data:
+            target_user.class_credits_total = credits
+
+    if 'class_credits_total' in data:
+        try:
+            total = int(data.get('class_credits_total'))
+        except (TypeError, ValueError):
+            return build_error_response('Total de clases inválido', 400, 'validation_error')
+        if total < 0:
+            return build_error_response('El total de clases no puede ser negativo', 400, 'validation_error')
+        if total < int(target_user.class_credits or 0):
+            return build_error_response('El total de clases no puede ser menor a las disponibles', 400, 'validation_error')
+        target_user.class_credits_total = total
+
+    if 'class_credits_from' in data:
+        parsed_from = parse_iso_date(data.get('class_credits_from'))
+        if data.get('class_credits_from') not in (None, '') and not parsed_from:
+            return build_error_response('Fecha "desde" inválida', 400, 'validation_error')
+        target_user.class_credits_from = parsed_from
+
+    if 'class_credits_until' in data:
+        parsed_until = parse_iso_date(data.get('class_credits_until'))
+        if data.get('class_credits_until') not in (None, '') and not parsed_until:
+            return build_error_response('Fecha "hasta" inválida', 400, 'validation_error')
+        target_user.class_credits_until = parsed_until
+
+    if target_user.class_credits_from and target_user.class_credits_until and target_user.class_credits_from > target_user.class_credits_until:
+        return build_error_response('La fecha "desde" no puede ser mayor a "hasta"', 400, 'validation_error')
+
+    normalize_user_class_credits(target_user)
+    create_audit_log(
+        'admin_user_class_credits_updated',
+        'user',
+        target_user.id,
+        actor_user_id=admin_user.id,
+        detail=f'class_credits={target_user.class_credits};from={target_user.class_credits_from};until={target_user.class_credits_until}',
+    )
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'user': {
+            'id': target_user.id,
+            'class_credits': int(target_user.class_credits or 0),
+            'class_credits_total': int(target_user.class_credits_total or target_user.class_credits or 0),
+            'class_credits_from': target_user.class_credits_from.isoformat() if target_user.class_credits_from else None,
+            'class_credits_until': target_user.class_credits_until.isoformat() if target_user.class_credits_until else None,
+        },
+    })
+
+
+@app.route('/api/v1/admin/users/<int:target_user_id>/class-credits/add', methods=['POST'])
+@jwt_required()
+def add_user_class_credits_as_admin(target_user_id):
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+
+    target_user = User.query.get(target_user_id)
+    if not target_user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    if target_user.role == 'admin':
+        return build_error_response('No se puede cargar clases a un administrador', 400, 'validation_error')
+
+    admin_gym = get_gym_settings_for_user(admin_user)
+    if admin_gym and target_user.gym_settings_id != admin_gym.id:
+        return build_error_response('No podés modificar clientes de otro gimnasio', 403, 'forbidden')
+
+    data = request.json or {}
+    try:
+        quantity = int(data.get('quantity'))
+    except (TypeError, ValueError):
+        return build_error_response('Cantidad inválida', 400, 'validation_error')
+
+    if quantity <= 0:
+        return build_error_response('La cantidad debe ser mayor a cero', 400, 'validation_error')
+
+    credits_until = parse_iso_date(data.get('class_credits_until'))
+    if not credits_until:
+        return build_error_response('La fecha de vencimiento es obligatoria', 400, 'validation_error')
+
+    credits_from = parse_iso_date(data.get('class_credits_from')) or datetime.utcnow().date()
+    if credits_from > credits_until:
+        return build_error_response('La fecha "desde" no puede ser mayor a "hasta"', 400, 'validation_error')
+
+    normalize_user_class_credits(target_user)
+    target_user.class_credits = max(int(target_user.class_credits or 0), 0) + quantity
+    target_user.class_credits_total = max(int(target_user.class_credits_total or 0), 0) + quantity
+    target_user.class_credits_from = credits_from
+    target_user.class_credits_until = credits_until
+
+    create_audit_log(
+        'admin_user_class_credits_added',
+        'user',
+        target_user.id,
+        actor_user_id=admin_user.id,
+        detail=f'quantity={quantity};class_credits={target_user.class_credits};from={credits_from};until={credits_until}',
+    )
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'user': {
+            'id': target_user.id,
+            'class_credits': int(target_user.class_credits or 0),
+            'class_credits_total': int(target_user.class_credits_total or target_user.class_credits or 0),
+            'class_credits_from': target_user.class_credits_from.isoformat() if target_user.class_credits_from else None,
+            'class_credits_until': target_user.class_credits_until.isoformat() if target_user.class_credits_until else None,
+        },
+    })
 
 
 @app.route('/api/admin/dashboard', methods=['GET'])
@@ -1955,7 +2257,8 @@ def get_gym_settings():
             'email': '',
             'logo_url': '',
             'primary_color': '#1a5f66',
-            'secondary_color': '#e68a00'
+            'secondary_color': '#e68a00',
+            'cancel_without_penalty_hours': 1,
         })
     
     return jsonify({
@@ -1966,7 +2269,8 @@ def get_gym_settings():
         'email': settings.email,
         'logo_url': settings.logo_url,
         'primary_color': settings.primary_color,
-        'secondary_color': settings.secondary_color
+        'secondary_color': settings.secondary_color,
+        'cancel_without_penalty_hours': max(int(settings.cancel_without_penalty_hours or 1), 0),
     })
 
 
@@ -1993,6 +2297,11 @@ def update_gym_settings():
     if 'logo_url' in data: settings.logo_url = data['logo_url']
     if 'primary_color' in data: settings.primary_color = data['primary_color']
     if 'secondary_color' in data: settings.secondary_color = data['secondary_color']
+    if 'cancel_without_penalty_hours' in data:
+        try:
+            settings.cancel_without_penalty_hours = max(int(data.get('cancel_without_penalty_hours')), 0)
+        except (TypeError, ValueError):
+            return build_error_response('Horas de cancelación sin penalidad inválidas', 400, 'validation_error')
     
     settings.updated_at = datetime.utcnow()
     db.session.commit()
@@ -2002,7 +2311,8 @@ def update_gym_settings():
         'gym_subdomain': settings.gym_subdomain,
         'address': settings.address,
         'phone': settings.phone,
-        'email': settings.email
+        'email': settings.email,
+        'cancel_without_penalty_hours': max(int(settings.cancel_without_penalty_hours or 1), 0),
     }})
 
 
@@ -2132,6 +2442,12 @@ def book_gym_class():
         if confirmed_count + public_confirmed >= session.capacity:
             booking.status = 'waitlist'
             booking.waitlist_position = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count() + 1
+        else:
+            if not consume_user_class_credit(user):
+                return build_error_response('No tenés clases disponibles para reservar', 400, 'validation_error')
+    elif booking.status == 'confirmed':
+        if not consume_user_class_credit(user):
+            return build_error_response('No tenés clases disponibles para reservar', 400, 'validation_error')
 
     db.session.add(booking)
     create_audit_log('public_class_booking_created', 'public_class_booking', actor_user_id=user.id, detail=f'session_id={booking.session_id};status={booking.status}')
@@ -2179,15 +2495,26 @@ def cancel_public_gym_class_booking(booking_id):
 
     session_id = booking.session_id
     was_confirmed = booking.status == 'confirmed'
+    session = ClassSession.query.get(session_id) if session_id else None
 
     db.session.delete(booking)
+
+    refunded = False
+    if was_confirmed and should_refund_credit_on_cancel(session):
+        refund_user_class_credit(user)
+        refunded = True
 
     if session_id and was_confirmed:
         promote_next_waitlist_for_session(session_id)
 
-    create_audit_log('public_class_booking_cancelled', 'public_class_booking', actor_user_id=user.id, detail=f'booking_id={booking_id};session_id={session_id}')
+    create_audit_log(
+        'public_class_booking_cancelled',
+        'public_class_booking',
+        actor_user_id=user.id,
+        detail=f'booking_id={booking_id};session_id={session_id};credit_refunded={refunded}',
+    )
     db.session.commit()
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'credit_refunded': refunded})
 
 
 @app.route('/<subdomain>', methods=['GET'])

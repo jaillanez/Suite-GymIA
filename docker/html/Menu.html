@@ -109,6 +109,7 @@
         .turno-time { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
         .turno-badge { font-size: 10px; padding: 3px 8px; border-radius: 6px; font-weight: 700; }
         .turno-badge.confirmed { background: rgba(78,205,196,0.15); color: var(--success); border: 1px solid rgba(78,205,196,0.3); }
+        .turno-badge.pending { background: rgba(230,138,0,0.15); color: var(--orange); border: 1px solid rgba(230,138,0,0.3); }
         .chat-bubble { background: var(--bg3); border-radius: 12px 12px 12px 2px; padding: 12px 14px; font-size: 13px; margin-bottom: 10px; line-height: 1.5; border: 1px solid var(--border); }
         .chat-bubble.user { background: rgba(26,95,102,0.3); border-radius: 12px 12px 2px 12px; text-align: right; border-color: rgba(26,95,102,0.5); }
         .chat-input-row { display: flex; gap: 8px; margin-top: 14px; }
@@ -320,6 +321,10 @@
                             <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Email</label>
                             <input type="email" id="gym-email" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
                         </div>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Cancelación sin descuento (horas antes)</label>
+                        <input type="number" id="cancel-without-penalty-hours" min="0" step="1" value="1" style="width:100%; padding:12px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px;">
                     </div>
                     <div>
                         <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Logo del Gimnasio</label>

@@ -80,6 +80,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
       document.getElementById('gym-address').value = data.address || '';
       document.getElementById('gym-phone').value = data.phone || '';
       document.getElementById('gym-email').value = data.email || '';
+      document.getElementById('cancel-without-penalty-hours').value = data.cancel_without_penalty_hours ?? 1;
       document.getElementById('gym-logo').value = data.logo_url || '';
       document.getElementById('booking-url').textContent = `${window.location.origin}/${data.gym_subdomain || 'gym'}`;
 
@@ -141,6 +142,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
                 address: document.getElementById('gym-address').value,
                 phone: document.getElementById('gym-phone').value,
                 email: document.getElementById('gym-email').value,
+                cancel_without_penalty_hours: Number(document.getElementById('cancel-without-penalty-hours').value || 1),
                 logo_url: document.getElementById('gym-logo').value,
               }),
             });
