@@ -9,6 +9,13 @@ let currentUser = null;
 let currentSubdomain = "fitcenter";
 let selectedDate = "";
 let selectedClassType = "all";
+let activeSupportConversationId = null;
+let supportPollTimer = null;
+let supportPollInFlight = false;
+let supportRenderedMessageIds = new Set();
+let chatEnterAbortController = null;
+
+const SUPPORT_POLL_INTERVAL_MS = 4000;
 
 const PENDING_BOOKING_KEY = "gymia_pending_booking";
 
@@ -344,6 +351,10 @@ async function updateSessionPanel() {
 }
 
 function logoutFromReservations() {
+  stopSupportPolling();
+  teardownChatEnterListeners();
+  activeSupportConversationId = null;
+  supportRenderedMessageIds = new Set();
   clearSession();
   currentUser = null;
   const panel = document.getElementById("reservation-feature-panel");
@@ -426,6 +437,8 @@ function toggleReservationView(view) {
   }
 
   if (showClasses) {
+    stopSupportPolling();
+    teardownChatEnterListeners();
     panel?.classList.remove("show");
     if (panel) {
       panel.innerHTML = "";
@@ -433,6 +446,100 @@ function toggleReservationView(view) {
   } else {
     panel?.classList.add("show");
   }
+}
+
+function stopSupportPolling() {
+  if (supportPollTimer) {
+    window.clearInterval(supportPollTimer);
+    supportPollTimer = null;
+  }
+}
+
+function teardownChatEnterListeners() {
+  if (chatEnterAbortController) {
+    chatEnterAbortController.abort();
+    chatEnterAbortController = null;
+  }
+}
+
+function appendSupportBubble(messagesContainer, text, isUser = false) {
+  const bubble = document.createElement("div");
+  bubble.className = `chat-bubble${isUser ? " user" : ""}`;
+  bubble.textContent = text;
+  messagesContainer.appendChild(bubble);
+  messagesContainer.scrollTop = messagesContainer.scrollHeight;
+}
+
+async function syncSupportMessages(messagesContainer, messageLabel) {
+  if (!activeSupportConversationId || supportPollInFlight || !messagesContainer) {
+    return;
+  }
+
+  supportPollInFlight = true;
+  try {
+    const result = await fetchWithToken(`/gymia/support/conversations/${activeSupportConversationId}/messages`);
+    if (!result.ok) {
+      if (result.status === 401) {
+        stopSupportPolling();
+        activeSupportConversationId = null;
+        if (messageLabel) {
+          messageLabel.textContent = "Tu sesión expiró. Iniciá sesión nuevamente.";
+        }
+      }
+      return;
+    }
+
+    const items = result.payload?.messages || [];
+    const user = currentUser || (await ensureCurrentUser());
+
+    items.forEach((item) => {
+      const messageId = Number(item.id || 0);
+      if (!messageId || supportRenderedMessageIds.has(messageId)) {
+        return;
+      }
+      supportRenderedMessageIds.add(messageId);
+      const isUser = user && Number(item.sender_user_id) === Number(user.id);
+      appendSupportBubble(messagesContainer, `${item.sender_name}: ${item.message}`, Boolean(isUser));
+    });
+  } finally {
+    supportPollInFlight = false;
+  }
+}
+
+async function restoreOpenSupportConversation(messagesContainer, messageLabel) {
+  const result = await fetchWithToken("/gymia/support/conversations");
+  if (!result.ok) {
+    return;
+  }
+
+  const conversations = result.payload?.conversations || [];
+  const openConversation = conversations.find((conversation) => conversation.status === "open") || null;
+  if (!openConversation?.id) {
+    activeSupportConversationId = null;
+    return;
+  }
+
+  activeSupportConversationId = openConversation.id;
+  if (messageLabel) {
+    messageLabel.textContent = "Modo ayuda activo. Tus mensajes van a soporte humano.";
+  }
+  await syncSupportMessages(messagesContainer, messageLabel);
+}
+
+function startSupportPolling(messagesContainer, messageLabel) {
+  stopSupportPolling();
+  if (!activeSupportConversationId || !messagesContainer) {
+    return;
+  }
+
+  supportPollTimer = window.setInterval(async () => {
+    const liveContainer = document.getElementById("chat-messages");
+    if (!liveContainer || !document.body.contains(liveContainer) || !activeSupportConversationId) {
+      stopSupportPolling();
+      return;
+    }
+    await syncSupportMessages(liveContainer, messageLabel);
+  }, SUPPORT_POLL_INTERVAL_MS);
 }
 
 async function renderTurnosFeature() {
@@ -654,13 +761,17 @@ async function renderPerfilFeature() {
 }
 
 async function renderChatFeature() {
+  stopSupportPolling();
+  teardownChatEnterListeners();
+  supportRenderedMessageIds = new Set();
+
   renderFeaturePanel(`
     <h3>GymIA Chat</h3>
     <div id="chat-messages" style="background:var(--bg2); border-radius:12px; padding:20px; min-height:260px; display:flex; flex-direction:column; gap:12px; border:1px solid var(--border);">
       <div class="chat-bubble">👋 ¡Hola! Soy GymIA, tu asistente de entrenamiento. ¿En qué puedo ayudarte hoy?</div>
     </div>
     <div class="chat-quick-actions">
-      <button class="chat-chip" data-chat-quick="Quiero congelar mi plan por 7 días">Congelar plan</button>
+      <button class="chat-chip" data-chat-quick="Ayuda">Ayuda</button>
       <button class="chat-chip" data-chat-quick="Cómo reservar una clase">Cómo reservar</button>
       <button class="chat-chip" data-chat-quick="¿Cómo fortalezco las piernas?">Fortalecer piernas</button>
       <button class="chat-chip" data-chat-quick="¿Qué dieta me recomendás para musculación?">Dieta musculación</button>
@@ -678,48 +789,159 @@ async function renderChatFeature() {
   const input = document.getElementById("gymia-input");
   const message = document.getElementById("reservation-chat-message");
   const messages = document.getElementById("chat-messages");
+  let chatSendInFlight = false;
+  chatEnterAbortController = new AbortController();
+  const { signal } = chatEnterAbortController;
+
+  const triggerChatSubmit = () => {
+    if (!form || chatSendInFlight) {
+      return;
+    }
+    if (typeof form.requestSubmit === "function") {
+      form.requestSubmit();
+      return;
+    }
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  };
 
   const sendMessage = async (rawText) => {
     const text = (rawText || "").trim();
-    if (!text) {
+    if (!text || chatSendInFlight) {
       return;
     }
 
-    messages.innerHTML += `<div class="chat-bubble user">${escapeHtml(text)}</div>`;
-    const loadingBubble = document.createElement("div");
-    loadingBubble.className = "chat-bubble";
-    loadingBubble.textContent = "⏳ Procesando consulta...";
-    messages.appendChild(loadingBubble);
-    message.textContent = "";
-    messages.scrollTop = messages.scrollHeight;
-
-    const result = await fetchWithToken("/gymia/chat", {
-      method: "POST",
-      body: JSON.stringify({ message: text }),
-    });
-
-    if (!result.ok) {
-      loadingBubble.textContent = result.payload?.error || "❌ No se pudo procesar la consulta.";
-      message.textContent = "";
-      return;
-    }
-
-    loadingBubble.textContent = result.payload?.response || "No pude generar una respuesta.";
+    chatSendInFlight = true;
     input.value = "";
-    message.textContent = "";
-    messages.scrollTop = messages.scrollHeight;
+
+    try {
+      messages.innerHTML += `<div class="chat-bubble user">${escapeHtml(text)}</div>`;
+      const loadingBubble = document.createElement("div");
+      loadingBubble.className = "chat-bubble";
+      loadingBubble.textContent = "⏳ Procesando consulta...";
+      messages.appendChild(loadingBubble);
+      message.textContent = "";
+      messages.scrollTop = messages.scrollHeight;
+
+      if (text.toLowerCase() === "ayuda") {
+        loadingBubble.textContent = "Seleccioná con quién querés ayuda:";
+        const options = document.createElement("div");
+        options.className = "chat-quick-actions";
+        options.innerHTML = `
+          <button class="chat-chip reservation-help-option" data-help-type="technical">Asistencia técnica</button>
+          <button class="chat-chip reservation-help-option" data-help-type="gym">Gimnasio</button>
+        `;
+        messages.appendChild(options);
+        message.textContent = "En modo ayuda la IA no interviene.";
+        return;
+      }
+
+      if (activeSupportConversationId) {
+        const result = await fetchWithToken(`/gymia/support/conversations/${activeSupportConversationId}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ message: text }),
+        });
+        if (!result.ok) {
+          loadingBubble.textContent = result.payload?.error || "❌ No se pudo enviar el mensaje de ayuda.";
+          return;
+        }
+        const sentMessageId = Number(result.payload?.message?.id || 0);
+        if (sentMessageId) {
+          supportRenderedMessageIds.add(sentMessageId);
+        }
+        loadingBubble.textContent = "✅ Mensaje enviado a soporte.";
+        message.textContent = "";
+        await syncSupportMessages(messages, message);
+        return;
+      }
+
+      const result = await fetchWithToken("/gymia/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: text }),
+      });
+
+      if (!result.ok) {
+        loadingBubble.textContent = result.payload?.error || "❌ No se pudo procesar la consulta.";
+        message.textContent = "";
+        return;
+      }
+
+      loadingBubble.textContent = result.payload?.response || "No pude generar una respuesta.";
+      message.textContent = "";
+      messages.scrollTop = messages.scrollHeight;
+    } finally {
+      chatSendInFlight = false;
+    }
   };
 
   form?.addEventListener("submit", async (event) => {
     event.preventDefault();
     await sendMessage(input?.value || "");
-  });
+  }, { signal });
+
+  const onEnterKey = (event) => {
+    if (!input || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+
+    const key = String(event.key || "");
+    const code = String(event.code || "");
+    const keyCode = Number(event.keyCode || 0);
+    const isEnter = key === "Enter" || key === "NumpadEnter" || key === "Return" || code === "Enter" || code === "NumpadEnter" || keyCode === 13;
+    if (!isEnter) {
+      return;
+    }
+
+    if (document.activeElement !== input) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    triggerChatSubmit();
+  };
+
+  input?.addEventListener("keydown", onEnterKey, { signal });
+  input?.addEventListener("keyup", onEnterKey, { signal });
+  document.addEventListener("keydown", onEnterKey, { capture: true, signal });
 
   document.querySelectorAll(".chat-chip[data-chat-quick]").forEach((chip) => {
     chip.addEventListener("click", async () => {
       await sendMessage(chip.dataset.chatQuick || "");
     });
   });
+
+  messages?.addEventListener("click", async (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+    const helpButton = target.closest(".reservation-help-option");
+    if (!helpButton) {
+      return;
+    }
+
+    const helpType = helpButton.dataset.helpType;
+    const result = await fetchWithToken("/gymia/support/conversations", {
+      method: "POST",
+      body: JSON.stringify({ help_type: helpType }),
+    });
+    if (!result.ok) {
+      message.textContent = result.payload?.error || "No se pudo iniciar la ayuda.";
+      return;
+    }
+
+    activeSupportConversationId = result.payload?.conversation?.id || null;
+    supportRenderedMessageIds = new Set();
+    message.textContent = helpType === "technical"
+      ? "Asistencia técnica iniciada. Te responderá un desarrollador."
+      : "Ayuda del gimnasio iniciada. Te responderá un administrador.";
+    messages.innerHTML += `<div class="chat-bubble">${message.textContent}</div>`;
+    await syncSupportMessages(messages, message);
+    startSupportPolling(messages, message);
+  });
+
+  await restoreOpenSupportConversation(messages, message);
+  startSupportPolling(messages, message);
 }
 
 function renderFacturacionFeature() {
@@ -739,6 +961,11 @@ function renderFacturacionFeature() {
 
 async function openReservationFeature(feature, triggerButton) {
   setQuickMenuActive(feature);
+
+  if (feature !== "gymia") {
+    stopSupportPolling();
+    teardownChatEnterListeners();
+  }
 
   if (feature === "clases") {
     toggleReservationView("clases");

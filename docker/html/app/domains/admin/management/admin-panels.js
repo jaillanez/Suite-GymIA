@@ -254,24 +254,34 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
       container.innerHTML = `
         <div class="stats-grid">
           <div class="stat-card">
+            <div class="stat-icon">💰</div>
+            <div class="stat-value">$${(data.stats.billing_total || data.stats.total_revenue || 0).toLocaleString()}</div>
+            <div class="stat-label">Facturación Total</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-icon">📅</div>
+            <div class="stat-value">${data.stats.total_bookings || 0}</div>
+            <div class="stat-label">Turnos Totales</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-icon">⚠️</div>
+            <div class="stat-value">${data.stats.cancelled_bookings_30d || 0}</div>
+            <div class="stat-label">Turnos cancelados (30 días)</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-icon">🏋️</div>
+            <div class="stat-value">${data.stats.total_classes || 0}</div>
+            <div class="stat-label">Clases Totales</div>
+          </div>
+          <div class="stat-card">
             <div class="stat-icon">👥</div>
-            <div class="stat-value">${data.stats.total_users}</div>
-            <div class="stat-label">Total Clientes</div>
+            <div class="stat-value">${data.stats.total_users || 0}</div>
+            <div class="stat-label">Clientes Totales</div>
           </div>
           <div class="stat-card">
             <div class="stat-icon">✓</div>
-            <div class="stat-value">${data.stats.active_users}</div>
+            <div class="stat-value">${data.stats.active_users || 0}</div>
             <div class="stat-label">Membresías Activas</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-icon">📋</div>
-            <div class="stat-value">${data.stats.total_invoices}</div>
-            <div class="stat-label">Total Facturas</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-icon">💰</div>
-            <div class="stat-value">$${(data.stats.total_revenue || 0).toLocaleString()}</div>
-            <div class="stat-label">Ingresos Totales</div>
           </div>
         </div>
         <div style="margin-top:24px;">

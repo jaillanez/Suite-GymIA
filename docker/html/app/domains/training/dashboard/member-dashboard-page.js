@@ -22,7 +22,7 @@ function formatDate(dateStr) {
 
 export function initMemberDashboardPage({ eventBus }) {
     const { loadGymSidebarConfig } = createGymSidebarHandlers({ apiCall });
-    const { sendToGymIA, sendQuickToGymIA } = createGymiaChatHandlers({ apiBasePath: API_URL, eventBus });
+    const { sendToGymIA, sendQuickToGymIA, initGymIAChat } = createGymiaChatHandlers({ apiBasePath: API_URL, eventBus });
     const {
         loadAdminDashboard,
         loadAdminUsers,
@@ -94,11 +94,16 @@ export function initMemberDashboardPage({ eventBus }) {
         handleLogoUpload,
     });
 
-    function getInitialPageFromQuery() {
+    function getInitialPageFromQuery(role) {
         const params = new URLSearchParams(window.location.search);
         const requestedPage = params.get('page');
-        const allowedPages = new Set(['dashboard', 'gymia', 'turnos', 'perfil']);
-        return allowedPages.has(requestedPage) ? requestedPage : 'dashboard';
+        const allowedPagesByRole = {
+            admin: new Set(['admin-dashboard', 'admin-users', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
+            cliente: new Set(['dashboard', 'gymia', 'turnos', 'perfil', 'rutinas', 'progreso', 'facturacion', 'acceso']),
+        };
+        const allowedPages = allowedPagesByRole[role] || allowedPagesByRole.cliente;
+        const fallbackPage = role === 'admin' ? 'admin-dashboard' : 'dashboard';
+        return allowedPages.has(requestedPage) ? requestedPage : fallbackPage;
     }
 
     function getMenuItemForPage(page) {
@@ -112,8 +117,10 @@ export function initMemberDashboardPage({ eventBus }) {
 
         await userContext.loadUserProfile();
         await loadGymSidebarConfig();
+        await initGymIAChat();
+        const role = userContext.getCurrentUserRole();
 
-        const initialPage = getInitialPageFromQuery();
+        const initialPage = getInitialPageFromQuery(role);
         if (initialPage === 'dashboard') {
             await loadDashboard();
             eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page: 'dashboard' });

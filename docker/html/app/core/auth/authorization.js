@@ -3,14 +3,14 @@
 
 /** @type {Record<AppPageId, UserRole[]>} */
 export const PAGE_ACCESS_RULES = {
-  dashboard: ['cliente', 'admin'],
+  dashboard: ['cliente'],
   gymia: ['cliente', 'admin'],
-  rutinas: ['cliente', 'admin'],
-  progreso: ['cliente', 'admin'],
-  turnos: ['cliente', 'admin'],
-  facturacion: ['cliente', 'admin'],
-  acceso: ['cliente', 'admin'],
-  perfil: ['cliente', 'admin'],
+  rutinas: ['cliente'],
+  progreso: ['cliente'],
+  turnos: ['cliente'],
+  facturacion: ['cliente'],
+  acceso: ['cliente'],
+  perfil: ['cliente'],
   'admin-dashboard': ['admin'],
   'admin-users': ['admin'],
   'admin-invoices': ['admin'],

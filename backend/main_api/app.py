@@ -347,6 +347,26 @@ class AuditLog(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class SupportConversation(db.Model):
+    __tablename__ = 'support_conversations'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
+    client_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    help_type = db.Column(db.String(20), nullable=False, default='gym')
+    status = db.Column(db.String(20), nullable=False, default='open')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class SupportMessage(db.Model):
+    __tablename__ = 'support_messages'
+    id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(db.Integer, db.ForeignKey('support_conversations.id'), nullable=False)
+    sender_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 def ensure_schema_updates():
     inspector = inspect(db.engine)
     user_columns = {col['name'] for col in inspector.get_columns('users')}
@@ -2071,6 +2091,31 @@ def get_admin_dashboard():
     total_revenue = sum(inv.amount or 0 for inv in invoice_query.filter(Invoice.status == 'paid').all())
     total_routines = Routine.query.count()
 
+    classes_query = ClassSession.query
+    if gym_settings:
+        classes_query = classes_query.filter(ClassSession.gym_settings_id == gym_settings.id)
+    total_classes = classes_query.count()
+
+    member_bookings_query = db.session.query(ClassBooking).join(ClassSession, ClassBooking.session_id == ClassSession.id)
+    public_bookings_query = db.session.query(PublicClassBooking).join(ClassSession, PublicClassBooking.session_id == ClassSession.id)
+    if gym_settings:
+        member_bookings_query = member_bookings_query.filter(ClassSession.gym_settings_id == gym_settings.id)
+        public_bookings_query = public_bookings_query.filter(ClassSession.gym_settings_id == gym_settings.id)
+
+    total_member_bookings = member_bookings_query.count()
+    total_public_bookings = public_bookings_query.count()
+    total_bookings = total_member_bookings + total_public_bookings
+
+    cancellation_since = datetime.utcnow() - timedelta(days=30)
+    cancellation_query = AuditLog.query.filter(
+        AuditLog.action.in_(['class_session_booking_cancelled', 'public_class_booking_cancelled']),
+        AuditLog.created_at >= cancellation_since,
+    )
+    if gym_settings:
+        cancellation_query = cancellation_query.join(User, AuditLog.actor_user_id == User.id).filter(User.gym_settings_id == gym_settings.id)
+
+    cancelled_bookings_30d = cancellation_query.count()
+
     recent_users = user_query.order_by(User.created_at.desc()).limit(5).all()
     
     return jsonify({
@@ -2079,7 +2124,11 @@ def get_admin_dashboard():
             'active_users': active_users,
             'total_invoices': total_invoices,
             'total_revenue': total_revenue,
-            'total_routines': total_routines
+            'total_routines': total_routines,
+            'total_classes': total_classes,
+            'total_bookings': total_bookings,
+            'cancelled_bookings_30d': cancelled_bookings_30d,
+            'billing_total': total_revenue,
         },
         'recent_users': [{
             'id': u.id,
@@ -2175,6 +2224,7 @@ def get_schedules_config():
 
 
 @app.route('/api/gymia/chat', methods=['POST'])
+@jwt_required()
 def gymia_chat():
     try:
         data = request.json
@@ -2240,6 +2290,172 @@ GymIA:"""
         return jsonify({
             'response': f'Ocurrió un error: {str(e)}'
         }), 500
+
+
+def _support_can_access(conversation, user):
+    if not conversation or not user:
+        return False
+    if user.role == 'admin':
+        admin_gym = get_gym_settings_for_user(user)
+        return bool(admin_gym and conversation.gym_settings_id == admin_gym.id and conversation.help_type == 'gym')
+    return conversation.client_user_id == user.id
+
+
+def _serialize_support_conversation(conversation):
+    client = User.query.get(conversation.client_user_id)
+    latest_message = SupportMessage.query.filter_by(conversation_id=conversation.id).order_by(SupportMessage.created_at.desc()).first()
+    return {
+        'id': conversation.id,
+        'help_type': conversation.help_type,
+        'status': conversation.status,
+        'gym_settings_id': conversation.gym_settings_id,
+        'client_user': {
+            'id': client.id,
+            'name': client.name,
+            'email': client.email,
+        } if client else None,
+        'latest_message': latest_message.message if latest_message else None,
+        'latest_message_at': latest_message.created_at.isoformat() if latest_message else None,
+        'created_at': conversation.created_at.isoformat() if conversation.created_at else None,
+    }
+
+
+@app.route('/api/gymia/support/conversations', methods=['POST'])
+@jwt_required()
+def create_support_conversation():
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    if user.role != 'cliente':
+        return build_error_response('Solo clientes pueden iniciar solicitudes de ayuda', 403, 'forbidden')
+
+    data = request.json or {}
+    help_type = (data.get('help_type') or '').strip().lower()
+    if help_type not in {'gym', 'technical'}:
+        return build_error_response('Tipo de ayuda inválido', 400, 'validation_error')
+
+    gym_settings_id = user.gym_settings_id if help_type == 'gym' else None
+    if help_type == 'gym' and not gym_settings_id:
+        return build_error_response('No se pudo identificar el gimnasio del cliente', 400, 'validation_error')
+
+    existing = SupportConversation.query.filter_by(
+        client_user_id=user.id,
+        help_type=help_type,
+        status='open',
+        gym_settings_id=gym_settings_id,
+    ).first()
+    if existing:
+        return jsonify({'success': True, 'conversation': _serialize_support_conversation(existing), 'created': False})
+
+    conversation = SupportConversation(
+        client_user_id=user.id,
+        help_type=help_type,
+        gym_settings_id=gym_settings_id,
+        status='open',
+    )
+    db.session.add(conversation)
+    db.session.flush()
+
+    opening_message = 'Solicitud de ayuda técnica creada. Un desarrollador te responderá por este chat.' if help_type == 'technical' else 'Solicitud enviada al gimnasio. Un administrador te responderá por este chat.'
+    db.session.add(SupportMessage(
+        conversation_id=conversation.id,
+        sender_user_id=user.id,
+        message=opening_message,
+    ))
+    create_audit_log(
+        'support_conversation_created',
+        'support_conversation',
+        conversation.id,
+        actor_user_id=user.id,
+        detail=f'help_type={help_type};gym_settings_id={gym_settings_id}',
+    )
+    db.session.commit()
+
+    return jsonify({'success': True, 'conversation': _serialize_support_conversation(conversation), 'created': True}), 201
+
+
+@app.route('/api/gymia/support/conversations', methods=['GET'])
+@jwt_required()
+def list_support_conversations():
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+
+    if user.role == 'admin':
+        admin_gym = get_gym_settings_for_user(user)
+        if not admin_gym:
+            return jsonify({'conversations': []})
+        query = SupportConversation.query.filter_by(gym_settings_id=admin_gym.id, help_type='gym').order_by(SupportConversation.updated_at.desc())
+    else:
+        query = SupportConversation.query.filter_by(client_user_id=user.id).order_by(SupportConversation.updated_at.desc())
+
+    conversations = query.all()
+    return jsonify({'conversations': [_serialize_support_conversation(conv) for conv in conversations]})
+
+
+@app.route('/api/gymia/support/conversations/<int:conversation_id>/messages', methods=['GET'])
+@jwt_required()
+def list_support_messages(conversation_id):
+    user = get_authenticated_user()
+    conversation = SupportConversation.query.get(conversation_id)
+    if not _support_can_access(conversation, user):
+        return build_error_response('Conversación no encontrada o sin acceso', 404, 'not_found')
+
+    messages = SupportMessage.query.filter_by(conversation_id=conversation_id).order_by(SupportMessage.created_at.asc()).all()
+    sender_cache = {}
+    payload = []
+    for message in messages:
+        sender = sender_cache.get(message.sender_user_id)
+        if sender is None:
+            sender = User.query.get(message.sender_user_id)
+            sender_cache[message.sender_user_id] = sender
+        payload.append({
+            'id': message.id,
+            'conversation_id': message.conversation_id,
+            'sender_user_id': message.sender_user_id,
+            'sender_name': sender.name if sender else 'Usuario',
+            'sender_role': sender.role if sender else 'cliente',
+            'message': message.message,
+            'created_at': message.created_at.isoformat() if message.created_at else None,
+        })
+
+    return jsonify({'messages': payload})
+
+
+@app.route('/api/gymia/support/conversations/<int:conversation_id>/messages', methods=['POST'])
+@jwt_required()
+def send_support_message(conversation_id):
+    user = get_authenticated_user()
+    conversation = SupportConversation.query.get(conversation_id)
+    if not _support_can_access(conversation, user):
+        return build_error_response('Conversación no encontrada o sin acceso', 404, 'not_found')
+
+    data = request.json or {}
+    message_text = (data.get('message') or '').strip()
+    if not message_text:
+        return build_error_response('Mensaje vacío', 400, 'validation_error')
+
+    message = SupportMessage(
+        conversation_id=conversation_id,
+        sender_user_id=user.id,
+        message=message_text,
+    )
+    conversation.updated_at = datetime.utcnow()
+    db.session.add(message)
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'message': {
+            'id': message.id,
+            'conversation_id': conversation_id,
+            'sender_user_id': user.id,
+            'sender_name': user.name,
+            'sender_role': user.role,
+            'message': message.message,
+            'created_at': message.created_at.isoformat() if message.created_at else None,
+        },
+    }), 201
 
 
 @app.route('/api/gym/settings', methods=['GET'])

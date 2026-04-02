@@ -15,12 +15,12 @@
 /** @type {MenuEntry[]} */
 export const MENU_ENTRIES = [
   { type: 'section', label: 'Principal' },
-  { type: 'item', label: 'Dashboard', page: 'dashboard', icon: '🏠', roles: ['cliente', 'admin'] },
+  { type: 'item', label: 'Dashboard', page: 'dashboard', icon: '🏠', roles: ['cliente'] },
   { type: 'item', label: 'GymIA Chat', page: 'gymia', icon: '🤖', badge: 'IA', roles: ['cliente', 'admin'] },
 
-  { type: 'section', label: 'Entrenamiento' },
-  { type: 'item', label: 'Rutinas', page: 'rutinas', icon: '🏋️', roles: ['cliente', 'admin'] },
-  { type: 'item', label: 'Mi Progreso', page: 'progreso', icon: '📊', roles: ['cliente', 'admin'] },
+  { type: 'section', label: 'Entrenamiento', roles: ['cliente'] },
+  { type: 'item', label: 'Rutinas', page: 'rutinas', icon: '🏋️', roles: ['cliente'] },
+  { type: 'item', label: 'Mi Progreso', page: 'progreso', icon: '📊', roles: ['cliente'] },
   {
     type: 'item',
     label: 'Turnos',
@@ -28,13 +28,13 @@ export const MENU_ENTRIES = [
     icon: '📅',
     badge: '0',
     badgeId: 'turnos-badge',
-    roles: ['cliente', 'admin'],
+    roles: ['cliente'],
   },
 
-  { type: 'section', label: 'Cuenta' },
-  { type: 'item', label: 'Facturación', page: 'facturacion', icon: '💳', roles: ['cliente', 'admin'] },
-  { type: 'item', label: 'Control Acceso', page: 'acceso', icon: '🧾', roles: ['cliente', 'admin'] },
-  { type: 'item', label: 'Perfil', page: 'perfil', icon: '⚙️', roles: ['cliente', 'admin'] },
+  { type: 'section', label: 'Cuenta', roles: ['cliente'] },
+  { type: 'item', label: 'Facturación', page: 'facturacion', icon: '💳', roles: ['cliente'] },
+  { type: 'item', label: 'Control Acceso', page: 'acceso', icon: '🧾', roles: ['cliente'] },
+  { type: 'item', label: 'Perfil', page: 'perfil', icon: '⚙️', roles: ['cliente'] },
 
   { type: 'section', label: 'Administración', roles: ['admin'] },
   { type: 'item', label: 'Panel Admin', page: 'admin-dashboard', icon: '📊', roles: ['admin'] },
