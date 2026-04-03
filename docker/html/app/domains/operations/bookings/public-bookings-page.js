@@ -21,19 +21,18 @@ const PENDING_BOOKING_KEY = "gymia_pending_booking";
 
 function renderClasses() {
   const container = document.getElementById("classes-container");
-  const days = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
-  const today = new Date().getDay();
-
-  const targetDay = selectedDate ? getWeekDayFromIsoDate(selectedDate) : null;
+  const todayIso = getTodayIsoLocal();
   const hasTypeFilter = selectedClassType !== "all";
 
   let html = "";
-  classesData?.classes?.forEach((dayData) => {
-    if (targetDay !== null && dayData.day !== targetDay) {
+  (classesData?.classes || []).forEach((dayData) => {
+    // New API shape: [{ date: 'YYYY-MM-DD', classes: [...] }]
+    const dateIso = String(dayData?.date || "");
+    if (selectedDate && dateIso !== selectedDate) {
       return;
     }
 
-    const filteredClasses = (dayData.classes || []).filter((classItem) => {
+    const filteredClasses = (dayData?.classes || []).filter((classItem) => {
       if (!hasTypeFilter) {
         return true;
       }
@@ -44,13 +43,13 @@ function renderClasses() {
       return;
     }
 
-    const dayName = days[dayData.day];
-    const isToday = dayData.day === today;
+    const headerLabel = formatClassesHeaderLabel(dateIso);
+    const isToday = Boolean(dateIso) && dateIso === todayIso;
 
     html += `
       <div class="day-card">
         <div class="day-header" style="${isToday ? "background:var(--secondary)" : ""}">
-          ${dayName}${isToday ? " (Hoy)" : ""}
+          ${headerLabel}${isToday ? " (Hoy)" : ""}
         </div>
         ${filteredClasses
           .map(
@@ -70,7 +69,7 @@ function renderClasses() {
                 </span>
               </div>
             </div>
-            <button class="btn-reserve ${classItem.available === 0 ? 'waitlist' : ''}" onclick="openModal('${classItem.type}', '${dayName}', '${classItem.time}', '${classItem.instructor}', ${classItem.available}, ${classItem.session_id || 'null'})">
+            <button class="btn-reserve ${classItem.available === 0 ? 'waitlist' : ''}" onclick="openModal('${classItem.type}', '${dateIso}', '${classItem.time}', '${classItem.instructor}', ${classItem.available}, ${classItem.session_id || 'null'})">
               ${classItem.available === 0 ? "Lista de espera" : "Reservar"}
             </button>
           </div>
@@ -91,12 +90,39 @@ function normalizeClassType(value) {
     .toLowerCase();
 }
 
-function getWeekDayFromIsoDate(isoDate) {
-  const [year, month, day] = String(isoDate || "").split("-").map((part) => Number(part));
-  if (!year || !month || !day) {
-    return null;
+function getTodayIsoLocal() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function formatClassesHeaderLabel(dateIso) {
+  const parts = String(dateIso || "").split("-").map((value) => Number(value));
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return "Clases";
   }
-  return new Date(year, month - 1, day).getDay();
+
+  const [year, month, day] = parts;
+  const date = new Date(year, month - 1, day);
+  const days = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+  const months = [
+    "Enero",
+    "Febrero",
+    "Marzo",
+    "Abril",
+    "Mayo",
+    "Junio",
+    "Julio",
+    "Agosto",
+    "Septiembre",
+    "Octubre",
+    "Noviembre",
+    "Diciembre",
+  ];
+
+  const dayName = days[date.getDay()] || "";
+  const monthName = months[month - 1] || "";
+  return `${dayName} ${day} de ${monthName}`.trim();
 }
 
 function populateClassTypeOptions() {
@@ -106,8 +132,8 @@ function populateClassTypeOptions() {
   }
 
   const typeMap = new Map();
-  classesData?.classes?.forEach((dayData) => {
-    (dayData.classes || []).forEach((classItem) => {
+  (classesData?.classes || []).forEach((dayData) => {
+    (dayData?.classes || []).forEach((classItem) => {
       const key = normalizeClassType(classItem.type);
       if (!key || typeMap.has(key)) {
         return;
@@ -155,10 +181,11 @@ function bindClassFilters() {
   });
 }
 
-function openModal(type, day, time, instructor, available, sessionId = null) {
-  selectedClass = { type, day, time, instructor, available, sessionId };
+function openModal(type, dateIso, time, instructor, available, sessionId = null) {
+  const dateLabel = formatClassesHeaderLabel(dateIso);
+  selectedClass = { type, date: dateIso, dayLabel: dateLabel, time, instructor, available, sessionId };
   document.getElementById("modal-class-name").textContent = type;
-  document.getElementById("modal-class-info").textContent = `${day} ${time} - ${instructor}`;
+  document.getElementById("modal-class-info").textContent = `${dateLabel} ${time} - ${instructor}`;
 
   const hasSession = Boolean(getToken());
   const authRequired = document.getElementById("auth-required");
@@ -200,7 +227,7 @@ async function submitBooking(event) {
   const payload = {
     session_id: selectedClass.sessionId,
     class_type: selectedClass.type,
-    day: selectedClass.day,
+    day: selectedClass.date,
     time: selectedClass.time,
     subdomain: currentSubdomain,
     client_name: user?.name || undefined,
@@ -1028,10 +1055,11 @@ function restorePendingBooking() {
 
   try {
     const pending = JSON.parse(pendingRaw);
-    if (pending?.type && pending?.day && pending?.time) {
+    const dateValue = pending?.date || pending?.day || "";
+    if (pending?.type && dateValue && pending?.time) {
       openModal(
         pending.type,
-        pending.day,
+        dateValue,
         pending.time,
         pending.instructor || "Instructor",
         Number(pending.available || 0),

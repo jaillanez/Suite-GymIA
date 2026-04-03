@@ -53,6 +53,7 @@ Estado actual implementado (Fase 1):
 - freeze/reactivate de suscripción (`/api/billing/subscription/freeze`, `/api/billing/subscription/reactivate`)
 - retry de cobro por factura (`/api/invoices/<id>/retry-payment`)
 - reservas públicas conectadas a clases de administración (`/api/gym/classes`, `/api/gym/classes/book`)
+  - `GET /api/gym/classes` (publico) devuelve sesiones agrupadas por `date` (`YYYY-MM-DD`) para los proximos 30 dias
 
 Smoke tests operativos:
 

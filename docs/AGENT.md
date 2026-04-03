@@ -44,11 +44,19 @@ cd ~/Projects/Gymia/docker && docker compose restart api
 cd ~/Projects/Gymia/docker && docker compose restart
 
 # Ver logs de API
-docker logs gymia_api
+docker logs GymIA
 
 # Reconstruir y subir
 cd ~/Projects/Gymia/docker && docker compose up -d --build api
 ```
+
+### URLs locales (nginx)
+
+En local, nginx publica HTTP en el puerto `4343` (alineado al servidor).
+
+- Web/Login: `http://localhost:4343/`
+- Reservas publicas: `http://localhost:4343/reservas`
+- Health: `http://localhost:4343/api/v1/health`
 
 ### Base de datos
 ```bash
@@ -68,13 +76,13 @@ docker exec gymia_db psql -U gymia_user -d gymia -c "SELECT id, gym_name, admin_
 ### API Testing
 ```bash
 # Login
-curl -X POST http://localhost/api/auth/login \
+curl -X POST http://localhost:4343/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"admin@gymia.com","password":"admin123"}'
 
 # Con token
 TOKEN="tu_token_aqui"
-curl http://localhost/api/gym/settings \
+curl http://localhost:4343/api/gym/settings \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -97,13 +105,13 @@ Cada gimnasio (admin) tiene su propia configuración en la tabla `gym_settings`:
 
 2. **Reiniciar después de cambios**: El contenedor no recompila automáticamente
 
-3. **Verificar nginx**: Si algo no funciona por puerto 80, revisar `docker/nginx/nginx.conf`
+3. **Verificar nginx**: En local usamos `http://localhost:4343/`. Si algo no funciona, revisar `docker/nginx/nginx.conf`
 
 4. **Rutas de Flask**: El orden importa. `/uploads/<filename>` debe estar antes de `/<subdomain>`
 
 5. **JWT en frontend**: Usar `localStorage.getItem('gymia_token')` para obtener el token
 
-6. **Logs**: Si hay errores, revisar `docker logs gymia_api`
+6. **Logs**: Si hay errores, revisar `docker logs GymIA`
 
 7. **Frontend DDD (source of truth)**: La lógica de frontend vive en `docker/html/app/`.
 
@@ -123,7 +131,7 @@ Cada gimnasio (admin) tiene su propia configuración en la tabla `gym_settings`:
 
 ## Credenciales de Prueba
 
-- **Admin principal**: admin@gymia.com / admin123
+- **Admin principal**: admin@gymia.com / admin123 (o 321 si se alineo a servidor)
 - **Excelencia**: excelencia@gymia.com / Excelencia-159
 
 ## Errores Comunes

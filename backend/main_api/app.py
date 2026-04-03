@@ -113,6 +113,17 @@ def parse_iso_date(raw_value):
         return None
 
 
+def parse_bool(raw_value):
+    if isinstance(raw_value, bool):
+        return raw_value
+    if raw_value is None:
+        return False
+    if isinstance(raw_value, (int, float)):
+        return bool(raw_value)
+    value = str(raw_value).strip().lower()
+    return value in {'1', 'true', 't', 'yes', 'y', 'si', 'on'}
+
+
 def create_audit_log(action, entity_type, entity_id=None, actor_user_id=None, detail=None):
     log_entry = AuditLog(
         actor_user_id=actor_user_id,
@@ -299,9 +310,26 @@ class ClassSession(db.Model):
     starts_at = db.Column(db.DateTime, nullable=False)
     room = db.Column(db.String(50), nullable=False)
     capacity = db.Column(db.Integer, nullable=False, default=15)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    recurrence_id = db.Column(db.Integer, db.ForeignKey('class_recurrence_rules.id'), nullable=True)
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class ClassRecurrenceRule(db.Model):
+    __tablename__ = 'class_recurrence_rules'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False)
+    class_type = db.Column(db.String(80), nullable=False)
+    instructor = db.Column(db.String(100), nullable=False)
+    room = db.Column(db.String(50), nullable=False)
+    capacity = db.Column(db.Integer, nullable=False, default=15)
+    anchor_starts_at = db.Column(db.DateTime, nullable=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class ClassBooking(db.Model):
@@ -395,6 +423,16 @@ def ensure_schema_updates():
     if 'gym_settings_id' not in class_session_columns:
         db.session.execute(text('ALTER TABLE class_sessions ADD COLUMN gym_settings_id INTEGER'))
         db.session.commit()
+    if 'is_active' not in class_session_columns:
+        db.session.execute(text('ALTER TABLE class_sessions ADD COLUMN is_active BOOLEAN DEFAULT TRUE'))
+        db.session.commit()
+    if 'recurrence_id' not in class_session_columns:
+        db.session.execute(text('ALTER TABLE class_sessions ADD COLUMN recurrence_id INTEGER'))
+        db.session.commit()
+
+    # Backfill is_active for older rows.
+    db.session.execute(text('UPDATE class_sessions SET is_active = TRUE WHERE is_active IS NULL'))
+    db.session.commit()
 
     public_booking_columns = {col['name'] for col in inspector.get_columns('public_class_bookings')}
     if 'waitlist_position' not in public_booking_columns:
@@ -526,6 +564,59 @@ def promote_next_waitlist_for_session(session_id):
     return {'type': 'member', 'id': class_next.id}
 
 
+def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
+    if not gym_settings_id or not isinstance(horizon_days, int) or horizon_days <= 0:
+        return
+
+    now_utc = datetime.utcnow()
+    until_utc = now_utc + timedelta(days=horizon_days)
+
+    rules = ClassRecurrenceRule.query.filter_by(gym_settings_id=gym_settings_id, is_active=True).all()
+    if not rules:
+        return
+
+    created_count = 0
+    for rule in rules:
+        if not rule.anchor_starts_at:
+            continue
+
+        first = rule.anchor_starts_at
+        # Find first occurrence within [now, until)
+        while first < now_utc:
+            first = first + timedelta(days=7)
+
+        existing_rows = db.session.query(ClassSession.starts_at).filter(
+            ClassSession.recurrence_id == rule.id,
+            ClassSession.starts_at >= first - timedelta(days=7),
+            ClassSession.starts_at < until_utc,
+        ).all()
+        existing = {row[0] for row in existing_rows}
+
+        next_dt = first
+        to_add = []
+        while next_dt < until_utc:
+            if next_dt not in existing:
+                to_add.append(ClassSession(
+                    class_type=rule.class_type,
+                    instructor=rule.instructor,
+                    starts_at=next_dt,
+                    room=rule.room,
+                    capacity=rule.capacity,
+                    is_active=bool(rule.is_active),
+                    recurrence_id=rule.id,
+                    created_by=rule.created_by,
+                    gym_settings_id=rule.gym_settings_id,
+                ))
+            next_dt = next_dt + timedelta(days=7)
+
+        if to_add:
+            db.session.add_all(to_add)
+            created_count += len(to_add)
+
+    if created_count:
+        db.session.commit()
+
+
 with app.app_context():
     try:
         db.create_all()
@@ -634,11 +725,22 @@ def get_public_gym_list():
 
 @app.route('/api/auth/login', methods=['POST'])
 def login():
-    data = request.json
-    
-    user = User.query.filter_by(email=data.get('email')).first()
-    
-    if not user or not bcrypt.check_password_hash(user.password, data.get('password', '')):
+    data = request.json or {}
+
+    email = (data.get('email') or '').strip().lower()
+    password = data.get('password') or ''
+
+    user = User.query.filter_by(email=email).first()
+
+    is_valid = False
+    if user and user.password:
+        try:
+            is_valid = bcrypt.check_password_hash(user.password, password)
+        except ValueError:
+            # Corrupted / legacy hashes should not crash auth.
+            is_valid = False
+
+    if not user or not is_valid:
         return jsonify({'error': 'Credenciales inválidas'}), 401
     
     previous_credits = int(user.class_credits or 0)
@@ -1226,6 +1328,10 @@ def create_class_session():
     data = request.json or {}
     starts_at = parse_iso_datetime(data.get('starts_at'))
     capacity = data.get('capacity', 15)
+    repeat_weekly = parse_bool(data.get('repeat_weekly'))
+    is_active = not parse_bool(data.get('disabled'))
+    if 'is_active' in data:
+        is_active = parse_bool(data.get('is_active'))
 
     if not data.get('class_type') or not data.get('instructor') or not starts_at or not data.get('room'):
         return build_error_response('Datos incompletos para crear la clase', 400, 'validation_error')
@@ -1233,19 +1339,43 @@ def create_class_session():
     if not isinstance(capacity, int) or capacity <= 0:
         return build_error_response('Capacidad inválida', 400, 'validation_error')
 
+    recurrence_rule = None
+    if repeat_weekly:
+        recurrence_rule = ClassRecurrenceRule(
+            gym_settings_id=gym_settings.id,
+            class_type=data.get('class_type'),
+            instructor=data.get('instructor'),
+            room=data.get('room'),
+            capacity=capacity,
+            anchor_starts_at=starts_at,
+            is_active=bool(is_active),
+            created_by=user.id,
+        )
+        db.session.add(recurrence_rule)
+        db.session.commit()
+
     session = ClassSession(
         class_type=data.get('class_type'),
         instructor=data.get('instructor'),
         starts_at=starts_at,
         room=data.get('room'),
         capacity=capacity,
+        is_active=bool(is_active),
+        recurrence_id=recurrence_rule.id if recurrence_rule else None,
         created_by=user.id,
         gym_settings_id=gym_settings.id,
     )
     db.session.add(session)
     db.session.commit()
-    create_audit_log('class_session_created', 'class_session', session.id, actor_user_id=user.id)
+    create_audit_log('class_session_created', 'class_session', session.id, actor_user_id=user.id, detail=f'repeat_weekly={repeat_weekly}')
     db.session.commit()
+
+    created_series = 0
+    if recurrence_rule and recurrence_rule.is_active:
+        before = ClassSession.query.filter_by(recurrence_id=recurrence_rule.id).count()
+        materialize_recurring_class_sessions(gym_settings.id, 84)
+        after = ClassSession.query.filter_by(recurrence_id=recurrence_rule.id).count()
+        created_series = max(after - before, 0)
 
     return jsonify({
         'success': True,
@@ -1256,7 +1386,14 @@ def create_class_session():
             'starts_at': session.starts_at.isoformat(),
             'room': session.room,
             'capacity': session.capacity,
-        }
+            'is_active': bool(session.is_active),
+            'recurrence_id': session.recurrence_id,
+        },
+        'series': {
+            'enabled': bool(recurrence_rule is not None),
+            'created_count': int(created_series),
+            'horizon_days': 84,
+        } if recurrence_rule else None,
     }), 201
 
 
@@ -1266,6 +1403,10 @@ def list_class_sessions():
     limit = request.args.get('limit', 50, type=int)
     user = get_authenticated_user()
     gym_settings = get_gym_settings_for_user(user)
+
+    if gym_settings:
+        # Keep a rolling window of upcoming recurring sessions for admin screens.
+        materialize_recurring_class_sessions(gym_settings.id, 84)
 
     query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
     if gym_settings:
@@ -1286,6 +1427,8 @@ def list_class_sessions():
             'starts_at': session.starts_at.isoformat(),
             'room': session.room,
             'capacity': session.capacity,
+            'is_active': bool(getattr(session, 'is_active', True)),
+            'recurrence_id': session.recurrence_id,
             'spots_available': max(session.capacity - confirmed_count - public_confirmed_count, 0),
             'waitlist_count': member_waitlist_count + public_waitlist_count,
         })
@@ -1311,26 +1454,65 @@ def update_class_session(session_id):
     data = request.json or {}
     starts_at = parse_iso_datetime(data.get('starts_at'))
     capacity = data.get('capacity')
+    is_active = parse_bool(data.get('is_active')) if 'is_active' in data else bool(getattr(session, 'is_active', True))
 
     if not data.get('class_type') or not data.get('instructor') or not starts_at or not data.get('room'):
         return build_error_response('Datos incompletos para editar la clase', 400, 'validation_error')
 
+    # For recurring series, keep the anchor datetime stable from this edit screen.
+    if session.recurrence_id and starts_at and session.starts_at and starts_at != session.starts_at:
+        return build_error_response('No podés cambiar la fecha/hora de una clase recurrente desde esta edición. Creá otra serie o detené la repetición y recreala.', 400, 'validation_error')
+
     if not isinstance(capacity, int) or capacity <= 0:
         return build_error_response('Capacidad inválida', 400, 'validation_error')
 
-    confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
-    public_confirmed = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
-    total_confirmed = confirmed_count + public_confirmed
-    if capacity < total_confirmed:
-        return build_error_response('La capacidad no puede ser menor a las reservas confirmadas actuales', 400, 'validation_error')
+    if session.recurrence_id:
+        # Ensure the new capacity can accommodate existing confirmations across the series horizon.
+        future_sessions = ClassSession.query.filter(
+            ClassSession.recurrence_id == session.recurrence_id,
+            ClassSession.starts_at >= session.starts_at,
+        ).all()
+        for future in future_sessions:
+            confirmed_count = ClassBooking.query.filter_by(session_id=future.id, status='confirmed').count()
+            public_confirmed = PublicClassBooking.query.filter_by(session_id=future.id, status='confirmed').count()
+            if capacity < (confirmed_count + public_confirmed):
+                return build_error_response('La capacidad no puede ser menor a las reservas confirmadas actuales (serie)', 400, 'validation_error')
+    else:
+        confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
+        public_confirmed = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
+        total_confirmed = confirmed_count + public_confirmed
+        if capacity < total_confirmed:
+            return build_error_response('La capacidad no puede ser menor a las reservas confirmadas actuales', 400, 'validation_error')
 
     session.class_type = data.get('class_type')
     session.instructor = data.get('instructor')
     session.starts_at = starts_at
     session.room = data.get('room')
     session.capacity = capacity
+    session.is_active = bool(is_active)
     if not session.gym_settings_id and gym_settings:
         session.gym_settings_id = gym_settings.id
+
+    # If this session belongs to a recurring series, apply edits to the series moving forward.
+    if session.recurrence_id:
+        rule = ClassRecurrenceRule.query.get(int(session.recurrence_id))
+        if rule:
+            rule.class_type = session.class_type
+            rule.instructor = session.instructor
+            rule.room = session.room
+            rule.capacity = session.capacity
+            rule.is_active = bool(session.is_active)
+
+        db.session.query(ClassSession).filter(
+            ClassSession.recurrence_id == session.recurrence_id,
+            ClassSession.starts_at >= session.starts_at,
+        ).update({
+            'class_type': session.class_type,
+            'instructor': session.instructor,
+            'room': session.room,
+            'capacity': session.capacity,
+            'is_active': bool(session.is_active),
+        }, synchronize_session=False)
 
     db.session.commit()
     create_audit_log('class_session_updated', 'class_session', session.id, actor_user_id=user.id)
@@ -1345,6 +1527,8 @@ def update_class_session(session_id):
             'starts_at': session.starts_at.isoformat(),
             'room': session.room,
             'capacity': session.capacity,
+            'is_active': bool(getattr(session, 'is_active', True)),
+            'recurrence_id': session.recurrence_id,
         }
     })
 
@@ -1366,6 +1550,16 @@ def delete_class_session(session_id):
 
     member_deleted = ClassBooking.query.filter_by(session_id=session.id).delete(synchronize_session=False)
     public_deleted = PublicClassBooking.query.filter_by(session_id=session.id).delete(synchronize_session=False)
+
+    # If this session is part of a recurring series, disable the series and all future occurrences.
+    if session.recurrence_id:
+        rule = ClassRecurrenceRule.query.get(int(session.recurrence_id))
+        if rule:
+            rule.is_active = False
+        db.session.query(ClassSession).filter(
+            ClassSession.recurrence_id == session.recurrence_id,
+            ClassSession.starts_at >= session.starts_at,
+        ).update({'is_active': False}, synchronize_session=False)
 
     db.session.delete(session)
     db.session.commit()
@@ -1401,6 +1595,9 @@ def book_class_session_v1(session_id):
     session = ClassSession.query.get(session_id)
     if not session:
         return build_error_response('Clase no encontrada', 404, 'not_found')
+
+    if getattr(session, 'is_active', True) is False:
+        return build_error_response('La clase está deshabilitada', 400, 'validation_error')
 
     user_gym = get_gym_settings_for_user(user)
     if user_gym and session.gym_settings_id and session.gym_settings_id != user_gym.id:
@@ -2536,22 +2733,35 @@ def update_gym_settings():
 def get_gym_classes():
     requested_subdomain = request.args.get('subdomain', '').strip().lower()
     settings = get_gym_settings_for_subdomain(requested_subdomain) if requested_subdomain else GymSettings.query.first()
-    day_names = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
-    schedule_data = [{'day': idx, 'name': day_names[idx], 'classes': []} for idx in range(7)]
 
-    query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
+    # Public reservations: show sessions for the next 30 days, grouped by calendar date.
+    now_utc = datetime.utcnow()
+    until_utc = now_utc + timedelta(days=30)
+
+    if settings:
+        materialize_recurring_class_sessions(settings.id, 30)
+
+    query = ClassSession.query.filter(
+        ClassSession.starts_at >= now_utc,
+        ClassSession.starts_at < until_utc,
+        ClassSession.is_active.is_(True),
+    )
     if settings:
         query = query.filter(ClassSession.gym_settings_id == settings.id)
 
     class_sessions = query.order_by(ClassSession.starts_at.asc()).all()
 
+    grouped = {}
     for session in class_sessions:
-        weekday_js = (session.starts_at.weekday() + 1) % 7
+        date_key = session.starts_at.date().isoformat() if session.starts_at else None
+        if not date_key:
+            continue
+
         confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
         public_reserved = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
         available = max(session.capacity - confirmed_count - public_reserved, 0)
 
-        schedule_data[weekday_js]['classes'].append({
+        grouped.setdefault(date_key, []).append({
             'session_id': session.id,
             'time': session.starts_at.strftime('%H:%M'),
             'type': session.class_type,
@@ -2561,10 +2771,18 @@ def get_gym_classes():
             'available': available,
         })
 
+    # Ensure stable ordering
+    grouped_days = []
+    for date_key in sorted(grouped.keys()):
+        grouped_days.append({
+            'date': date_key,
+            'classes': grouped[date_key],
+        })
+
     return jsonify({
         'gym_name': settings.gym_name if settings else 'Gimnasio',
         'gym_subdomain': settings.gym_subdomain if settings else requested_subdomain,
-        'classes': schedule_data
+        'classes': grouped_days,
     })
 
 
@@ -2590,21 +2808,40 @@ def book_gym_class():
     if replay:
         return replay
     
-    if not all([class_type, day, time, client_name, client_email]):
-        return build_error_response('Datos incompletos', 400, 'validation_error')
-
     settings = get_gym_settings_for_subdomain(subdomain) if subdomain else None
     gym_settings_id = settings.id if settings else None
 
-    duplicate_query = PublicClassBooking.query.filter(
-        PublicClassBooking.client_email == client_email,
-        PublicClassBooking.day == str(day),
-        PublicClassBooking.time == time,
-    )
+    # When booking by session_id, derive day/time/type from the session itself.
+    session = None
+    if session_id:
+        session = ClassSession.query.get(int(session_id))
+        if not session or not session.starts_at:
+            return build_error_response('Clase no encontrada', 404, 'not_found')
+
+        if getattr(session, 'is_active', True) is False:
+            return build_error_response('La clase está deshabilitada', 400, 'validation_error')
+
+        if gym_settings_id and session.gym_settings_id and session.gym_settings_id != gym_settings_id:
+            return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
+
+        class_type = session.class_type
+        day = session.starts_at.date().isoformat()
+        time = session.starts_at.strftime('%H:%M')
+        if not gym_settings_id:
+            gym_settings_id = session.gym_settings_id
+
+    if not all([class_type, day, time, client_name, client_email]):
+        return build_error_response('Datos incompletos', 400, 'validation_error')
+
+    duplicate_query = PublicClassBooking.query.filter(PublicClassBooking.client_email == client_email)
     if session_id:
         duplicate_query = duplicate_query.filter(PublicClassBooking.session_id == int(session_id))
     else:
-        duplicate_query = duplicate_query.filter(PublicClassBooking.class_type == class_type)
+        duplicate_query = duplicate_query.filter(
+            PublicClassBooking.day == str(day),
+            PublicClassBooking.time == time,
+            PublicClassBooking.class_type == class_type,
+        )
     if gym_settings_id:
         duplicate_query = duplicate_query.filter(PublicClassBooking.gym_settings_id == gym_settings_id)
 
@@ -2642,15 +2879,8 @@ def book_gym_class():
     )
 
     if session_id:
-        session = ClassSession.query.get(int(session_id))
-        if not session:
-            return build_error_response('Clase no encontrada', 404, 'not_found')
-
-        if gym_settings_id and session.gym_settings_id and session.gym_settings_id != gym_settings_id:
-            return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
-
         if not booking.gym_settings_id:
-            booking.gym_settings_id = session.gym_settings_id
+            booking.gym_settings_id = session.gym_settings_id if session else booking.gym_settings_id
 
         confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
         public_confirmed = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()

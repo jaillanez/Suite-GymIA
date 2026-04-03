@@ -1,7 +1,44 @@
 export function createAdminPanelsHandlers({ apiCall, formatDate }) {
   async function fetchUpcomingSessions() {
-    const data = await apiCall('/v1/operations/class-sessions');
+    const data = await apiCall('/v1/operations/class-sessions?limit=300');
     return data?.sessions || [];
+  }
+
+  function collapseRecurringSessions(sessions) {
+    const byRecurrence = new Map();
+    const singles = [];
+
+    (sessions || []).forEach((session) => {
+      const recurrenceId = session?.recurrence_id;
+      if (!recurrenceId) {
+        singles.push({ ...session, _seriesCount: 1, _isSeries: false });
+        return;
+      }
+
+      const key = Number(recurrenceId);
+      const current = byRecurrence.get(key);
+      if (!current) {
+        byRecurrence.set(key, { session, count: 1 });
+        return;
+      }
+
+      current.count += 1;
+      const currentDate = new Date(current.session.starts_at);
+      const nextDate = new Date(session.starts_at);
+      if (nextDate.getTime() < currentDate.getTime()) {
+        current.session = session;
+      }
+    });
+
+    const recurring = Array.from(byRecurrence.values()).map(({ session, count }) => ({
+      ...session,
+      _seriesCount: count,
+      _isSeries: true,
+    }));
+
+    const all = [...recurring, ...singles];
+    all.sort((a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime());
+    return all;
   }
 
   function renderSessionsTable(sessions) {
@@ -14,6 +51,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
         <thead>
           <tr style="border-bottom:1px solid var(--border);">
             <th style="text-align:left; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Clase</th>
+            <th style="text-align:left; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
             <th style="text-align:left; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Inicio</th>
             <th style="text-align:left; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Instructor</th>
             <th style="text-align:left; padding:10px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Sala</th>
@@ -26,8 +64,12 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
           ${sessions
             .map(
               (session) => `
-            <tr style="border-bottom:1px solid var(--border);">
+            <tr style="border-bottom:1px solid var(--border); ${session.is_active === false ? 'opacity:0.6;' : ''}">
               <td style="padding:10px 8px; font-size:13px;">${session.class_type}</td>
+              <td style="padding:10px 8px; font-size:12px; color:var(--text-muted);">
+                ${session.is_active === false ? '<span style="padding:3px 8px; border-radius:999px; border:1px solid rgba(255,107,107,0.35); background:rgba(255,107,107,0.12); color:var(--danger); font-weight:700;">Deshabilitada</span>' : '<span style="padding:3px 8px; border-radius:999px; border:1px solid rgba(78,205,196,0.35); background:rgba(78,205,196,0.12); color:var(--success); font-weight:700;">Activa</span>'}
+                ${session.recurrence_id ? `<span style="margin-left:6px; padding:3px 8px; border-radius:999px; border:1px solid rgba(26,95,102,0.25); background:rgba(26,95,102,0.08); color:var(--teal); font-weight:700;">Repite${session._seriesCount ? ` · ${session._seriesCount}` : ''}</span>` : ''}
+              </td>
               <td style="padding:10px 8px; font-size:13px; color:var(--text-muted);">${new Date(session.starts_at).toLocaleString('es-AR')}</td>
               <td style="padding:10px 8px; font-size:13px;">${session.instructor}</td>
               <td style="padding:10px 8px; font-size:13px;">${session.room}</td>
@@ -39,7 +81,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
               <td style="padding:10px 8px; text-align:center; font-size:13px;">${session.waitlist_count}</td>
               <td style="padding:10px 8px; text-align:right; font-size:13px;">
                 <button type="button" class="session-edit-btn" data-session-id="${session.id}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Editar</button>
-                <button type="button" class="session-delete-btn" data-session-id="${session.id}" style="padding:6px 10px; background:rgba(255,107,107,0.12); border:1px solid rgba(255,107,107,0.35); border-radius:8px; color:var(--danger); cursor:pointer;">Eliminar</button>
+                <button type="button" class="session-duplicate-btn" data-session-id="${session.id}" style="padding:6px 10px; margin-right:6px; background:rgba(26,95,102,0.12); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer;">Otro día</button>
+                <button type="button" class="session-delete-btn" data-session-id="${session.id}" style="padding:6px 10px; background:rgba(255,107,107,0.12); border:1px solid rgba(255,107,107,0.35); border-radius:8px; color:var(--danger); cursor:pointer;">${session.recurrence_id ? 'Detener' : 'Eliminar'}</button>
               </td>
             </tr>
           `,
@@ -65,6 +108,16 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
               <input id="new-session-room" type="text" placeholder="Sala" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
               <input id="new-session-capacity" type="number" min="1" max="100" value="15" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
             </div>
+            <div style="display:flex; flex-wrap:wrap; gap:14px; align-items:center;">
+              <label style="display:flex; gap:8px; align-items:center; font-size:12px; color:var(--text-muted); cursor:pointer;">
+                <input id="new-session-repeat" type="checkbox" style="accent-color: var(--teal);">
+                Repetir todas las semanas
+              </label>
+              <label style="display:flex; gap:8px; align-items:center; font-size:12px; color:var(--text-muted); cursor:pointer;">
+                <input id="new-session-disabled" type="checkbox" style="accent-color: var(--danger);">
+                Deshabilitar clase
+              </label>
+            </div>
             <div id="admin-schedules-message" style="font-size:12px; color:var(--text-muted);"></div>
             <div style="display:flex; gap:8px; justify-content:flex-end;">
               <button type="button" id="cancel-edit-session" style="display:none; padding:10px 14px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Cancelar edición</button>
@@ -83,7 +136,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
   }
 
   async function renderAndBindSchedules(container) {
-    const sessions = await fetchUpcomingSessions();
+    const rawSessions = await fetchUpcomingSessions();
+    const sessions = collapseRecurringSessions(rawSessions);
     container.innerHTML = renderSchedulesContainer(sessions);
 
     const sessionsById = Object.fromEntries(sessions.map((session) => [Number(session.id), session]));
@@ -101,6 +155,166 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
     const startsInput = document.getElementById('new-session-start');
     const roomInput = document.getElementById('new-session-room');
     const capacityInput = document.getElementById('new-session-capacity');
+    const repeatInput = document.getElementById('new-session-repeat');
+    const disabledInput = document.getElementById('new-session-disabled');
+
+    const weekdayOptions = [
+      { value: '1', label: 'Lunes' },
+      { value: '2', label: 'Martes' },
+      { value: '3', label: 'Miércoles' },
+      { value: '4', label: 'Jueves' },
+      { value: '5', label: 'Viernes' },
+      { value: '6', label: 'Sábado' },
+      { value: '0', label: 'Domingo' },
+    ];
+
+    const pad2 = (n) => String(n).padStart(2, '0');
+
+    const formatIsoLocalNoTz = (date) => {
+      return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:00`;
+    };
+
+    const computeNextStartsAtForWeekday = ({ weekday, timeHHMM }) => {
+      const now = new Date();
+      const [hh, mm] = String(timeHHMM || '').split(':').map((part) => Number(part));
+      if (!Number.isFinite(hh) || !Number.isFinite(mm)) {
+        return null;
+      }
+
+      const targetWeekday = Number(weekday);
+      if (!Number.isFinite(targetWeekday)) {
+        return null;
+      }
+
+      const todayWeekday = now.getDay();
+      let delta = (targetWeekday - todayWeekday + 7) % 7;
+
+      if (delta === 0) {
+        const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0, 0);
+        if (candidate.getTime() <= now.getTime()) {
+          delta = 7;
+        }
+      }
+
+      const result = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta, hh, mm, 0, 0);
+      return formatIsoLocalNoTz(result);
+    };
+
+    const openDuplicateOverlay = (sourceSession) => {
+      const overlay = document.createElement('div');
+      overlay.style.position = 'fixed';
+      overlay.style.inset = '0';
+      overlay.style.background = 'rgba(0,0,0,0.55)';
+      overlay.style.display = 'grid';
+      overlay.style.placeItems = 'center';
+      overlay.style.zIndex = '9999';
+
+      const starts = new Date(sourceSession.starts_at);
+      const defaultTime = `${pad2(starts.getHours())}:${pad2(starts.getMinutes())}`;
+
+      overlay.innerHTML = `
+        <div style="width:min(560px, calc(100vw - 28px)); background:var(--bg3); border:1px solid var(--border); border-radius:14px; padding:16px; box-shadow: 0 18px 50px rgba(0,0,0,0.35);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+            <div>
+              <h4 style="margin:0; font-size:14px;">Publicar en otro día</h4>
+              <div style="margin-top:4px; font-size:12px; color:var(--text-muted);">
+                Se crea una nueva serie semanal independiente.
+              </div>
+            </div>
+            <button type="button" id="duplicate-close" style="padding:8px 10px; background:transparent; border:1px solid var(--border); border-radius:10px; color:var(--text); cursor:pointer;">Cerrar</button>
+          </div>
+
+          <div style="margin-top:12px; padding:10px 12px; background:var(--card); border:1px solid var(--border); border-radius:12px;">
+            <div style="font-size:13px; font-weight:800;">${sourceSession.class_type}</div>
+            <div style="margin-top:3px; font-size:12px; color:var(--text-muted);">${sourceSession.instructor} · ${sourceSession.room} · ${sourceSession.capacity} cupos</div>
+          </div>
+
+          <div style="margin-top:12px; display:grid; gap:10px;">
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+              <div style="display:grid; gap:6px;">
+                <label style="font-size:12px; color:var(--text-muted);">Día</label>
+                <select id="duplicate-weekday" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text);">
+                  ${weekdayOptions.map((opt) => `<option value="${opt.value}">${opt.label}</option>`).join('')}
+                </select>
+              </div>
+              <div style="display:grid; gap:6px;">
+                <label style="font-size:12px; color:var(--text-muted);">Hora</label>
+                <input id="duplicate-time" type="time" value="${defaultTime}" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text);">
+              </div>
+            </div>
+            <div style="display:grid; gap:6px;">
+              <label style="font-size:12px; color:var(--text-muted);">Sala (opcional)</label>
+              <input id="duplicate-room" type="text" value="${sourceSession.room}" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text);">
+            </div>
+
+            <div id="duplicate-message" style="font-size:12px; color:var(--text-muted);"></div>
+          </div>
+
+          <div style="margin-top:12px; display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" id="duplicate-cancel" style="padding:10px 14px; background:transparent; border:1px solid var(--border); border-radius:10px; color:var(--text); cursor:pointer;">Cancelar</button>
+            <button type="button" id="duplicate-confirm" style="padding:10px 14px; background:var(--teal); border:none; border-radius:10px; color:#fff; cursor:pointer;">Crear repetición</button>
+          </div>
+        </div>
+      `;
+
+      const close = () => overlay.remove();
+      overlay.addEventListener('click', (event) => {
+        if (event.target === overlay) {
+          close();
+        }
+      });
+
+      overlay.querySelector('#duplicate-close')?.addEventListener('click', close);
+      overlay.querySelector('#duplicate-cancel')?.addEventListener('click', close);
+
+      overlay.querySelector('#duplicate-confirm')?.addEventListener('click', async () => {
+        const messageBox = overlay.querySelector('#duplicate-message');
+        const weekday = overlay.querySelector('#duplicate-weekday')?.value;
+        const timeValue = overlay.querySelector('#duplicate-time')?.value;
+        const roomValue = overlay.querySelector('#duplicate-room')?.value?.trim() || sourceSession.room;
+
+        const startsAt = computeNextStartsAtForWeekday({ weekday, timeHHMM: timeValue });
+        if (!startsAt) {
+          if (messageBox) {
+            messageBox.textContent = 'Día/hora inválidos.';
+          }
+          return;
+        }
+
+        if (messageBox) {
+          messageBox.textContent = 'Creando repetición...';
+        }
+
+        const response = await apiCall('/v1/operations/class-sessions', {
+          method: 'POST',
+          body: JSON.stringify({
+            class_type: sourceSession.class_type,
+            instructor: sourceSession.instructor,
+            starts_at: startsAt,
+            room: roomValue,
+            capacity: Number(sourceSession.capacity || 15),
+            repeat_weekly: true,
+            is_active: sourceSession.is_active !== false,
+          }),
+        });
+
+        if (response?.success) {
+          if (messageBox) {
+            const createdCount = response?.series?.created_count ?? 0;
+            messageBox.textContent = `Serie creada. Se publicaron ${createdCount} fechas en el horizonte.`;
+          }
+          await renderAndBindSchedules(container);
+          close();
+          return;
+        }
+
+        if (messageBox) {
+          messageBox.textContent = response?.error || 'No se pudo crear la repetición.';
+        }
+      });
+
+      document.body.appendChild(overlay);
+    };
 
     const toDatetimeLocalValue = (isoValue) => {
       const date = new Date(isoValue);
@@ -113,6 +327,16 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
       form?.reset();
       if (capacityInput) {
         capacityInput.value = '15';
+      }
+      if (startsInput) {
+        startsInput.disabled = false;
+      }
+      if (repeatInput) {
+        repeatInput.checked = false;
+        repeatInput.disabled = false;
+      }
+      if (disabledInput) {
+        disabledInput.checked = false;
       }
       if (saveButton) {
         saveButton.textContent = 'Guardar clase';
@@ -138,21 +362,49 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
       if (roomInput) { roomInput.value = session.room || ''; }
       if (capacityInput) { capacityInput.value = String(session.capacity || 15); }
 
+      const isSeries = Boolean(session.recurrence_id);
+      if (startsInput) {
+        // Editing a series changes all future occurrences; keep the anchor datetime stable.
+        startsInput.disabled = isSeries;
+      }
+      if (repeatInput) {
+        repeatInput.checked = false;
+        repeatInput.disabled = true;
+      }
+      if (disabledInput) {
+        disabledInput.checked = session.is_active === false;
+      }
+
       if (saveButton) {
         saveButton.textContent = 'Guardar cambios';
       }
       if (formTitle) {
-        formTitle.textContent = `Editar clase #${session.id}`;
+        formTitle.textContent = isSeries
+          ? `Editar serie #${session.recurrence_id}`
+          : `Editar clase #${session.id}`;
       }
       if (cancelEditButton) {
         cancelEditButton.style.display = 'inline-flex';
       }
-      message.textContent = 'Editando clase seleccionada.';
+      message.textContent = isSeries
+        ? 'Editando serie recurrente: los cambios aplican a todas las fechas futuras.'
+        : 'Editando clase seleccionada.';
     };
 
     document.querySelectorAll('.session-edit-btn').forEach((button) => {
       button.addEventListener('click', () => {
         applyEditingState(button.dataset.sessionId);
+      });
+    });
+
+    document.querySelectorAll('.session-duplicate-btn').forEach((button) => {
+      button.addEventListener('click', () => {
+        const sessionId = Number(button.dataset.sessionId || 0);
+        const session = sessionsById[sessionId];
+        if (!sessionId || !session) {
+          return;
+        }
+        openDuplicateOverlay(session);
       });
     });
 
@@ -164,16 +416,18 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
           return;
         }
 
-        const confirmed = window.confirm(`¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR')})?`);
+        const confirmed = window.confirm(session.recurrence_id
+          ? `¿Detener la repetición de ${session.class_type} a partir de ${new Date(session.starts_at).toLocaleString('es-AR')}?`
+          : `¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR')})?`);
         if (!confirmed) {
           return;
         }
 
-        message.textContent = 'Eliminando clase...';
+        message.textContent = session.recurrence_id ? 'Deteniendo repetición...' : 'Eliminando clase...';
         const response = await apiCall(`/v1/operations/class-sessions/${sessionId}`, { method: 'DELETE' });
 
         if (response?.success) {
-          message.textContent = 'Clase eliminada correctamente.';
+          message.textContent = session.recurrence_id ? 'Repetición detenida.' : 'Clase eliminada correctamente.';
           await renderAndBindSchedules(container);
           return;
         }
@@ -217,6 +471,9 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
         : '/v1/operations/class-sessions';
       const method = editingSessionId ? 'PUT' : 'POST';
 
+      const repeatWeekly = Boolean(repeatInput?.checked);
+      const isDisabled = Boolean(disabledInput?.checked);
+
       const response = await apiCall(endpoint, {
         method,
         body: JSON.stringify({
@@ -225,6 +482,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
           starts_at: startsAt,
           room,
           capacity,
+          repeat_weekly: !editingSessionId && repeatWeekly,
+          is_active: !isDisabled,
         }),
       });
 
