@@ -69,6 +69,7 @@
         .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
         .stat-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; position: relative; overflow: hidden; transition: transform 0.2s, box-shadow 0.2s; }
         .stat-card:hover { transform: translateY(-3px); box-shadow: var(--glow); }
+        .member-profile-dialog::backdrop { background: rgba(0,0,0,0.45); }
         .stat-card-link { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
         .stat-card-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
         .stat-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, var(--teal), var(--orange)); }

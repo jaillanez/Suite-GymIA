@@ -12,9 +12,11 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Iterator
 
 MAX_IMPORT_ROWS = 5000
+MAX_IMPORT_COLUMNS = 100
+MAX_CELL_LENGTH = 2000
 SUPPORTED_EXTENSIONS = ('.xlsx', '.csv')
 
 
@@ -92,23 +94,37 @@ def read_table(filename: str, content: bytes) -> tuple[list[str], list[list[Any]
     else:
         raise ImportFileError('Formato no soportado. Subí un archivo .xlsx o .csv.')
 
-    rows = [list(r) for r in raw_rows if any(_cell_text(c) for c in r)]
+    rows: list[list[Any]] = []
+    for raw in raw_rows:
+        row = list(raw)[:MAX_IMPORT_COLUMNS]
+        if not any(_cell_text(c) for c in row):
+            continue
+        rows.append([_bounded_cell(c) for c in row])
+        if len(rows) > MAX_IMPORT_ROWS + 1:  # +1 por el encabezado
+            raise ImportFileError(f'La planilla tiene más de {MAX_IMPORT_ROWS} filas; el máximo por importación es {MAX_IMPORT_ROWS}.')
     if not rows:
         raise ImportFileError('La planilla está vacía.')
 
     headers = [_cell_text(c) for c in rows[0]]
+    # Columnas vacías al final del encabezado (p. ej. relleno de max_col) no se pueden mapear.
+    while headers and not headers[-1]:
+        headers.pop()
     data_rows = rows[1:]
     if not data_rows:
         raise ImportFileError('La planilla tiene encabezados pero ninguna fila de socios.')
-    if len(data_rows) > MAX_IMPORT_ROWS:
-        raise ImportFileError(f'La planilla tiene {len(data_rows)} filas; el máximo por importación es {MAX_IMPORT_ROWS}.')
 
     width = len(headers)
     normalized = [(r + [None] * width)[:width] for r in data_rows]
     return headers, normalized
 
 
-def _read_xlsx(content: bytes) -> list[list[Any]]:
+def _bounded_cell(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > MAX_CELL_LENGTH:
+        return value[:MAX_CELL_LENGTH]
+    return value
+
+
+def _read_xlsx(content: bytes) -> Iterator[tuple[Any, ...]]:
     try:
         from openpyxl import load_workbook
     except ImportError as exc:  # pragma: no cover - dependencia declarada en requirements.txt
@@ -119,12 +135,12 @@ def _read_xlsx(content: bytes) -> list[list[Any]]:
         raise ImportFileError('No se pudo leer el archivo .xlsx. Verificá que no esté dañado ni protegido con contraseña.') from exc
     try:
         sheet = workbook.worksheets[0]
-        return [list(row) for row in sheet.iter_rows(values_only=True)]
+        yield from sheet.iter_rows(values_only=True, max_col=MAX_IMPORT_COLUMNS)
     finally:
         workbook.close()
 
 
-def _read_csv(content: bytes) -> list[list[Any]]:
+def _read_csv(content: bytes) -> Iterator[list[str]]:
     for encoding in ('utf-8-sig', 'cp1252', 'latin-1'):
         try:
             text = content.decode(encoding)
@@ -139,7 +155,7 @@ def _read_csv(content: bytes) -> list[list[Any]]:
         delimiter = dialect.delimiter
     except csv.Error:
         delimiter = ';' if sample.count(';') > sample.count(',') else ','
-    return [row for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+    return csv.reader(io.StringIO(text), delimiter=delimiter)
 
 
 def preview_cell_text(value: Any) -> str | None:
@@ -243,6 +259,14 @@ def parse_date(value: Any) -> date | None:
         except ValueError:
             continue
     raise ValueError('fecha inválida')
+
+
+def is_valid_email(value: str) -> bool:
+    return bool(_EMAIL_RE.match(value or ''))
+
+
+def is_valid_dni(value: str) -> bool:
+    return bool(_DNI_RE.match(value or ''))
 
 
 def normalize_dni(value: Any) -> str | None:

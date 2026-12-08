@@ -15,6 +15,13 @@ import mercadopago
 from werkzeug.exceptions import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import inspect, null, text
+from member_profile import (
+    age_on,
+    medical_certificate_status,
+    plan_status_for,
+    validate_member_update,
+    validate_new_password,
+)
 from member_import import (
     ImportFileError,
     build_member_rows,
@@ -62,10 +69,16 @@ def get_authenticated_user():
     return User.query.get(user_id)
 
 
-def require_admin_or_403():
+def require_admin_or_403(require_gym=True):
+    """Admin autenticado. Por defecto exige que tenga gimnasio: sin él, los filtros por tenant
+    de los endpoints quedarían vacíos y verían datos de todos los gimnasios.
+    Solo la configuración del propio gimnasio (crearlo, subir logo) usa require_gym=False."""
     user = get_authenticated_user()
     if not user or user.role != 'admin':
         return None, build_error_response('Acceso denegado', 403, 'forbidden')
+    if require_gym and not get_gym_settings_for_user(user):
+        return None, build_error_response(
+            'Configurá tu gimnasio en "Config. Gimnasio" para usar el panel', 403, 'gym_not_configured')
     return user, None
 
 
@@ -212,6 +225,8 @@ class User(db.Model):
     birth_date = db.Column(db.Date)
     medical_certificate_until = db.Column(db.Date)
     notes = db.Column(db.Text)
+    # False para socios importados hasta que el admin les asigne una contraseña.
+    app_access_enabled = db.Column(db.Boolean, default=True)
     role = db.Column(db.String(20), default='cliente')
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -440,6 +455,10 @@ def ensure_schema_updates():
         if column_name not in user_columns:
             db.session.execute(text(f'ALTER TABLE users ADD COLUMN {column_name} {column_type}'))
             db.session.commit()
+    if 'app_access_enabled' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN app_access_enabled BOOLEAN DEFAULT TRUE'))
+        db.session.execute(text('UPDATE users SET app_access_enabled = TRUE WHERE app_access_enabled IS NULL'))
+        db.session.commit()
     if db.engine.dialect.name == 'postgresql':
         email_column = next((col for col in inspector.get_columns('users') if col['name'] == 'email'), None)
         if email_column and not email_column.get('nullable', True):
@@ -2058,6 +2077,7 @@ def get_all_users():
             'email': u.email,
             'dni': u.dni,
             'phone': u.phone,
+            'app_access_enabled': u.app_access_enabled is not False,
             'plan': u.plan,
             'plan_status': u.plan_status,
             'class_credits': int(u.class_credits or 0),
@@ -2406,7 +2426,7 @@ def import_members():
                     messages.insert(0, 'Ya existe un socio con este email en el gimnasio.')
                 else:
                     status = 'error'
-                    messages.insert(0, 'El email ya está registrado en otro gimnasio.')
+                    messages.insert(0, 'Este email ya está en uso por otra cuenta: cargá el socio sin email o con otro.')
         if status == 'create':
             to_create.append(member)
         results.append({
@@ -2449,6 +2469,7 @@ def import_members():
                 plan_end_date=data.get('plan_end_date'),
                 plan_status=data['plan_status'],
                 membership_start=data.get('membership_start'),
+                app_access_enabled=False,
             ))
         create_audit_log(
             'members_imported',
@@ -2473,6 +2494,130 @@ def import_members():
         'summary': summary,
         'rows': results,
     })
+
+
+def _get_member_for_admin(member_id):
+    """Devuelve (admin, socio, None) o (None, None, respuesta_error). El socio debe ser del gimnasio del admin."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return None, None, forbidden
+    admin_gym = get_gym_settings_for_user(admin_user)
+    if not admin_gym:
+        return None, None, build_error_response('Configurá tu gimnasio primero', 400, 'gym_not_configured')
+    member = User.query.get(member_id)
+    # 404 también para socios de otro gimnasio: no revelar que existen.
+    if not member or member.role != 'cliente' or member.gym_settings_id != admin_gym.id:
+        return None, None, build_error_response('Socio no encontrado', 404, 'not_found')
+    return admin_user, member, None
+
+
+def _serialize_member_profile(member):
+    def iso(value):
+        return value.isoformat() if value else None
+
+    return {
+        'id': member.id,
+        'name': member.name,
+        'last_name': member.last_name,
+        'email': member.email,
+        'dni': member.dni,
+        'phone': member.phone,
+        'birth_date': iso(member.birth_date),
+        'age': age_on(member.birth_date),
+        'medical_certificate_until': iso(member.medical_certificate_until),
+        'medical_certificate_status': medical_certificate_status(member.medical_certificate_until),
+        'notes': member.notes,
+        'plan': member.plan,
+        'plan_status': member.plan_status,
+        'plan_end_date': iso(member.plan_end_date),
+        'membership_start': iso(member.membership_start),
+        'class_credits': int(member.class_credits or 0),
+        'app_access_enabled': member.app_access_enabled is not False,
+        'created_at': iso(member.created_at),
+    }
+
+
+@app.route('/api/v1/admin/members/<int:member_id>', methods=['GET'])
+@jwt_required()
+def get_member_profile(member_id):
+    _admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    return jsonify({'success': True, 'member': _serialize_member_profile(member)})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>', methods=['PATCH'])
+@jwt_required()
+def update_member_profile(member_id):
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return build_error_response('No hay cambios para guardar', 400, 'validation_error')
+
+    changes, field_errors = validate_member_update(data)
+    if not field_errors and changes.get('email') and changes['email'] != member.email:
+        if User.query.filter(User.email == changes['email'], User.id != member.id).first():
+            field_errors['email'] = 'Ese email ya está registrado.'
+    if not field_errors and changes.get('dni') and changes['dni'] != member.dni:
+        if User.query.filter(User.gym_settings_id == member.gym_settings_id,
+                             User.dni == changes['dni'], User.id != member.id).first():
+            field_errors['dni'] = 'Ya hay otro socio con ese DNI en el gimnasio.'
+    if field_errors:
+        payload = {
+            'success': False,
+            'error': 'Revisá los datos marcados',
+            'code': 'validation_error',
+            'fields': field_errors,
+            'correlation_id': getattr(g, 'correlation_id', None),
+        }
+        return jsonify(payload), 400
+
+    changed_fields = []
+    for key, value in changes.items():
+        if getattr(member, key) != value:
+            setattr(member, key, value)
+            changed_fields.append(key)
+    if 'plan_end_date' in changed_fields:
+        member.plan_status = plan_status_for(member.plan_end_date, member.plan_status)
+    if 'email' in changed_fields and not member.email:
+        # Sin email no hay forma de iniciar sesión.
+        member.app_access_enabled = False
+
+    if changed_fields:
+        # Solo nombres de campos: los valores (p. ej. notas médicas) no van al log de auditoría.
+        create_audit_log('member_profile_updated', 'user', entity_id=member.id, actor_user_id=admin_user.id,
+                         detail='fields=' + ','.join(sorted(changed_fields)))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return build_error_response('El email o DNI ya está en uso por otro socio', 409, 'conflict')
+
+    return jsonify({'success': True, 'changed_fields': changed_fields, 'member': _serialize_member_profile(member)})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/password', methods=['POST'])
+@jwt_required()
+def set_member_password(member_id):
+    """El admin asigna una contraseña y habilita el acceso del socio a la app."""
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    if not member.email:
+        return build_error_response('Cargá un email en la ficha: el socio lo necesita para iniciar sesión',
+                                    400, 'email_required')
+    data = request.get_json(silent=True) or {}
+    password_error = validate_new_password(data.get('password'))
+    if password_error:
+        return build_error_response(password_error, 400, 'validation_error')
+
+    member.password = bcrypt.generate_password_hash(data['password']).decode('utf-8')
+    member.app_access_enabled = True
+    create_audit_log('member_password_set_by_admin', 'user', entity_id=member.id, actor_user_id=admin_user.id)
+    db.session.commit()
+    return jsonify({'success': True, 'member': _serialize_member_profile(member)})
 
 
 @app.route('/api/admin/dashboard', methods=['GET'])
@@ -2901,7 +3046,7 @@ def get_gym_settings():
 @app.route('/api/gym/settings', methods=['PUT'])
 @jwt_required()
 def update_gym_settings():
-    user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403(require_gym=False)
     if forbidden:
         return forbidden
     user_id = user.id
@@ -3194,7 +3339,7 @@ def public_booking_page(subdomain):
 @app.route('/api/gym/logo', methods=['POST'])
 @jwt_required()
 def upload_logo():
-    user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403(require_gym=False)
     if forbidden:
         return forbidden
     user_id = user.id

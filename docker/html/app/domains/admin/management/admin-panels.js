@@ -1,5 +1,6 @@
 import { escapeHtml } from "../../../core/security/html.js";
 import { mountMemberImport } from "./member-import.js";
+import { createMemberProfileHandlers } from "./member-profile.js";
 
 /**
  * @param {{ apiCall: Function, formatDate: Function, navigate?: (page: string) => void }} deps
@@ -634,6 +635,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
               <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_from ? formatDate(user.class_credits_from) : "-"}</td>
               <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_until ? formatDate(user.class_credits_until) : "-"}</td>
               <td style="padding:12px 8px; text-align:right; white-space:nowrap;">
+                ${user.role === "cliente" ? `<button type="button" class="user-profile-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer; font-size:12px;">Ficha</button>` : ""}
                 <button type="button" class="user-edit-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
                 <button type="button" class="user-add-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>
               </td>
@@ -722,6 +724,11 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         </div>
       </div>
     `;
+
+    const { openMemberProfile } = createMemberProfileHandlers({
+      apiCall,
+      onSaved: () => loadAdminUsers(),
+    });
 
     mountMemberImport(document.getElementById("admin-member-import"), {
       apiCall,
@@ -842,6 +849,12 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     tableBody?.addEventListener('click', async (event) => {
       const target = event.target;
       if (!(target instanceof HTMLElement)) {
+        return;
+      }
+
+      const profileButton = target.closest('.user-profile-btn');
+      if (profileButton) {
+        openMemberProfile(Number(profileButton.dataset.userId));
         return;
       }
 

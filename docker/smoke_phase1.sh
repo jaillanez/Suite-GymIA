@@ -4,6 +4,8 @@ set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost}"
 ADMIN_EMAIL="${SMOKE_ADMIN_EMAIL:-admin@gymia.com}"
+# El registro exige gimnasio: subdominio de un gimnasio existente en el entorno probado.
+GYM_SUBDOMAIN="${SMOKE_GYM_SUBDOMAIN:-gymia}"
 ADMIN_PASSWORD="${SMOKE_ADMIN_PASSWORD:-admin123}"
 
 pass() {
@@ -42,7 +44,7 @@ admin_users_code=$(curl -sS -o /tmp/gymia_phase1_admin_users.json -w "%{http_cod
 pass "Admin access control"
 
 CLIENT_EMAIL="phase1.$(date +%s)@gymia.test"
-client_register_code=$(post_json "$BASE_URL/api/auth/register" "{\"name\":\"Phase One\",\"email\":\"$CLIENT_EMAIL\",\"password\":\"123456\"}" "/tmp/gymia_phase1_client_register.json") || fail "Client register network error"
+client_register_code=$(post_json "$BASE_URL/api/auth/register" "{\"name\":\"Phase One\",\"email\":\"$CLIENT_EMAIL\",\"password\":\"123456\",\"gym_subdomain\":\"$GYM_SUBDOMAIN\"}" "/tmp/gymia_phase1_client_register.json") || fail "Client register network error"
 [[ "$client_register_code" == "201" ]] || fail "Client register failed ($client_register_code)"
 
 CLIENT_TOKEN=$(python3 - <<'PY'
@@ -155,7 +157,7 @@ PY
 pass "Class session create"
 
 CLIENT2_EMAIL="phase1b.$(date +%s)@gymia.test"
-client2_register_code=$(post_json "$BASE_URL/api/auth/register" "{\"name\":\"Phase One B\",\"email\":\"$CLIENT2_EMAIL\",\"password\":\"123456\"}" "/tmp/gymia_phase1_client2_register.json") || fail "Second client register network error"
+client2_register_code=$(post_json "$BASE_URL/api/auth/register" "{\"name\":\"Phase One B\",\"email\":\"$CLIENT2_EMAIL\",\"password\":\"123456\",\"gym_subdomain\":\"$GYM_SUBDOMAIN\"}" "/tmp/gymia_phase1_client2_register.json") || fail "Second client register network error"
 [[ "$client2_register_code" == "201" ]] || fail "Second client register failed ($client2_register_code)"
 
 CLIENT2_TOKEN=$(python3 - <<'PY'
@@ -165,6 +167,20 @@ print(json.loads(Path('/tmp/gymia_phase1_client2_register.json').read_text()).ge
 PY
 )
 [[ -n "$CLIENT2_TOKEN" ]] || fail "Second client token missing"
+
+# Reservar consume créditos de clases: el admin les carga a ambos clientes antes de reservar.
+CREDITS_UNTIL=$(python3 -c "from datetime import date, timedelta; print(date.today() + timedelta(days=30))")
+for register_file in /tmp/gymia_phase1_client_register.json /tmp/gymia_phase1_client2_register.json; do
+  client_id=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user']['id'])" "$register_file") \
+    || fail "Client id missing in $register_file"
+  credits_code=$(curl -sS -o /tmp/gymia_phase1_credits.json -w "%{http_code}" \
+    -X POST "$BASE_URL/api/v1/admin/users/$client_id/class-credits/add" \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d "{\"quantity\":5,\"class_credits_until\":\"$CREDITS_UNTIL\"}") || fail "Add class credits network error"
+  [[ "$credits_code" == "200" ]] || fail "Add class credits failed ($credits_code)"
+done
+pass "Admin adds class credits"
 
 book1_code=$(curl -sS -o /tmp/gymia_phase1_session_book1.json -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/operations/class-sessions/$SESSION_ID/book" \
