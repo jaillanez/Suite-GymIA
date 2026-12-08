@@ -27,7 +27,8 @@ On the developer's Mac the database lives in the native Homebrew Postgres (`post
 - DB `gymia`, owned by role `gymia_user`. The credentials are in `backend/main_api/.env` (gitignored).
 - `DATABASE_URL` must use `postgresql+psycopg2://...`. The unpinned SQLAlchemy resolves to 2.1, which defaults to the `psycopg` v3 driver, and that driver is not installed.
 - Python venv: `backend/main_api/.venv` (Python 3.13). It needs `psycopg2-binary>=2.9.10`, because the pinned 2.9.9 has no 3.13 wheel. It also needs `requests`, which `app.py` imports but `requirements.txt` doesn't list.
-- Build or update the tables with `cd backend/main_api && .venv/bin/python -c "import app"`, which runs `create_all()` and `ensure_schema_updates()`. Run the API with `.venv/bin/python app.py` (port from `PORT` in `.env`).
+- **To run the whole suite: `scripts/local/run_local.sh`.** It checks Postgres and `.env`, creates the venv if missing and builds or updates the tables (`import app` runs `create_all()` + `ensure_schema_updates()`). It then starts the API on `API_PORT` (5001) and `scripts/local/dev_server.py` on `WEB_PORT` (4343). The dev server is a stdlib Python stand-in for `docker/nginx/nginx.conf`: it serves `docker/html`, proxies `/api` and `/uploads`, and routes `/<slug>` to `reservas.html`. If you change routing in `nginx.conf`, mirror it there. Ctrl+C stops both processes. The billing API (5002) is not started, because the frontend doesn't call it.
+- The script targets macOS's bash 3.2 (no `wait -n`, and empty arrays need care under `set -u`).
 - No users are seeded: create the first admin and gym yourself.
 
 ## Tests / validation
