@@ -1,4 +1,8 @@
-export function createAdminPanelsHandlers({ apiCall, formatDate }) {
+/**
+ * @param {{ apiCall: Function, formatDate: Function, navigate?: (page: string) => void }} deps
+ *   navigate: lo provee el dashboard para abrir otra sección (tarjetas del Panel Admin).
+ */
+export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
   async function fetchUpcomingSessions() {
     const data = await apiCall('/v1/operations/class-sessions?limit=300');
     return data?.sessions || [];
@@ -512,39 +516,42 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
     if (data?.stats) {
       container.innerHTML = `
         <div class="stats-grid">
-          <div class="stat-card">
+          <button type="button" class="stat-card stat-card-link" data-page="admin-invoices">
             <div class="stat-icon">💰</div>
             <div class="stat-value">$${(data.stats.billing_total || data.stats.total_revenue || 0).toLocaleString()}</div>
             <div class="stat-label">Facturación Total</div>
-          </div>
-          <div class="stat-card">
+          </button>
+          <button type="button" class="stat-card stat-card-link" data-page="admin-schedules">
             <div class="stat-icon">📅</div>
             <div class="stat-value">${data.stats.total_bookings || 0}</div>
             <div class="stat-label">Turnos Totales</div>
-          </div>
-          <div class="stat-card">
+          </button>
+          <button type="button" class="stat-card stat-card-link" data-page="admin-schedules">
             <div class="stat-icon">⚠️</div>
             <div class="stat-value">${data.stats.cancelled_bookings_30d || 0}</div>
             <div class="stat-label">Turnos cancelados (30 días)</div>
-          </div>
-          <div class="stat-card">
+          </button>
+          <button type="button" class="stat-card stat-card-link" data-page="admin-schedules">
             <div class="stat-icon">🏋️</div>
             <div class="stat-value">${data.stats.total_classes || 0}</div>
             <div class="stat-label">Clases Totales</div>
-          </div>
-          <div class="stat-card">
+          </button>
+          <button type="button" class="stat-card stat-card-link" data-page="admin-users">
             <div class="stat-icon">👥</div>
             <div class="stat-value">${data.stats.total_users || 0}</div>
             <div class="stat-label">Clientes Totales</div>
-          </div>
-          <div class="stat-card">
+          </button>
+          <button type="button" class="stat-card stat-card-link" data-page="admin-users">
             <div class="stat-icon">✓</div>
             <div class="stat-value">${data.stats.active_users || 0}</div>
             <div class="stat-label">Membresías Activas</div>
-          </div>
+          </button>
         </div>
         <div style="margin-top:24px;">
-          <h3 style="font-size:16px; margin-bottom:16px;">Últimos clientes registrados</h3>
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
+            <h3 style="font-size:16px;">Últimos clientes registrados</h3>
+            <button type="button" class="btn-sm" data-page="admin-users">Ver todos</button>
+          </div>
           ${data.recent_users
             .map(
               (user) => `
@@ -564,6 +571,11 @@ export function createAdminPanelsHandlers({ apiCall, formatDate }) {
             .join("")}
         </div>
       `;
+      if (navigate) {
+        container.querySelectorAll("[data-page]").forEach((element) => {
+          element.addEventListener("click", () => navigate(element.dataset.page));
+        });
+      }
     } else {
       container.innerHTML = '<p style="color:var(--danger);">Error al cargar datos de administración</p>';
     }

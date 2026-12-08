@@ -28,7 +28,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminUsers,
         loadAdminInvoices,
         loadAdminSchedules,
-    } = createAdminPanelsHandlers({ apiCall, formatDate });
+    } = createAdminPanelsHandlers({ apiCall, formatDate, navigate: navigateTo });
 
     const {
         loadDashboard,
@@ -108,6 +108,11 @@ export function initMemberDashboardPage({ eventBus }) {
 
     function getMenuItemForPage(page) {
         return document.querySelector(`.nav-item[onclick*="showPage('${page}'"]`);
+    }
+
+    // Navegación programática (p. ej. desde las tarjetas del Panel Admin): marca también el ítem del menú.
+    function navigateTo(page) {
+        showPage(page, getMenuItemForPage(page));
     }
 
     async function bootstrapDashboard() {
