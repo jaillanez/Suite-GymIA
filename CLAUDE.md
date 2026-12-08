@@ -33,7 +33,15 @@ On the developer's Mac the database lives in the native Homebrew Postgres (`post
 
 ## Tests / validation
 
-The repo has no unit test suite and no linter config. Validation is done with bash smoke scripts that call the running stack with curl:
+The repo has no linter config. Unit tests exist only for the pure modules. They use stdlib `unittest` and need no database:
+
+```bash
+cd backend/main_api
+.venv/bin/python -m unittest discover -s tests -v                       # all
+.venv/bin/python -m unittest tests.test_member_import.MappingTests -v   # a single class
+```
+
+Everything else is validated with bash smoke scripts that call the running stack with curl:
 
 ```bash
 cd docker

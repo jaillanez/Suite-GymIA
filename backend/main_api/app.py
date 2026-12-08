@@ -1,5 +1,6 @@
 import os
 import uuid
+import secrets
 import logging
 import json
 import requests
@@ -13,7 +14,16 @@ from datetime import datetime, timedelta
 import mercadopago
 from werkzeug.exceptions import HTTPException
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, null, text
+from member_import import (
+    ImportFileError,
+    build_member_rows,
+    fields_spec,
+    preview_cell_text,
+    read_table,
+    suggest_mapping,
+    validate_mapping,
+)
 
 load_dotenv()
 
@@ -180,7 +190,8 @@ mp = mercadopago.SDK(os.getenv('MP_ACCESS_TOKEN'))
 class User(db.Model):
     __tablename__ = 'users'
     id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(120), unique=True, nullable=False)
+    # Nullable: socios importados pueden no tener email (no pueden iniciar sesión hasta cargarlo).
+    email = db.Column(db.String(120), unique=True, nullable=True)
     password = db.Column(db.String(255), nullable=False)
     name = db.Column(db.String(100), nullable=False)
     last_name = db.Column(db.String(100))
@@ -196,6 +207,11 @@ class User(db.Model):
     class_credits_total = db.Column(db.Integer, default=0)
     class_credits_from = db.Column(db.Date)
     class_credits_until = db.Column(db.Date)
+    dni = db.Column(db.String(20))
+    phone = db.Column(db.String(50))
+    birth_date = db.Column(db.Date)
+    medical_certificate_until = db.Column(db.Date)
+    notes = db.Column(db.Text)
     role = db.Column(db.String(20), default='cliente')
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -413,6 +429,28 @@ def ensure_schema_updates():
     if 'class_credits_until' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN class_credits_until DATE'))
         db.session.commit()
+    member_profile_columns = {
+        'dni': 'VARCHAR(20)',
+        'phone': 'VARCHAR(50)',
+        'birth_date': 'DATE',
+        'medical_certificate_until': 'DATE',
+        'notes': 'TEXT',
+    }
+    for column_name, column_type in member_profile_columns.items():
+        if column_name not in user_columns:
+            db.session.execute(text(f'ALTER TABLE users ADD COLUMN {column_name} {column_type}'))
+            db.session.commit()
+    if db.engine.dialect.name == 'postgresql':
+        email_column = next((col for col in inspector.get_columns('users') if col['name'] == 'email'), None)
+        if email_column and not email_column.get('nullable', True):
+            db.session.execute(text('ALTER TABLE users ALTER COLUMN email DROP NOT NULL'))
+            db.session.commit()
+    # Un DNI no puede repetirse dentro del mismo gimnasio.
+    db.session.execute(text(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_users_gym_dni '
+        'ON users (gym_settings_id, dni) WHERE dni IS NOT NULL'
+    ))
+    db.session.commit()
 
     gym_settings_columns = {col['name'] for col in inspector.get_columns('gym_settings')}
     if 'cancel_without_penalty_hours' not in gym_settings_columns:
@@ -2018,6 +2056,8 @@ def get_all_users():
             'name': u.name,
             'last_name': u.last_name,
             'email': u.email,
+            'dni': u.dni,
+            'phone': u.phone,
             'plan': u.plan,
             'plan_status': u.plan_status,
             'class_credits': int(u.class_credits or 0),
@@ -2261,6 +2301,177 @@ def add_user_class_credits_as_admin(target_user_id):
             'class_credits_from': target_user.class_credits_from.isoformat() if target_user.class_credits_from else None,
             'class_credits_until': target_user.class_credits_until.isoformat() if target_user.class_credits_until else None,
         },
+    })
+
+
+def _read_member_import_upload():
+    """Lee el archivo subido. Devuelve ((headers, rows), None) o (None, respuesta_error)."""
+    upload = request.files.get('file')
+    if not upload or not upload.filename:
+        return None, build_error_response('Subí un archivo .xlsx o .csv', 400, 'validation_error')
+    try:
+        return read_table(upload.filename, upload.read()), None
+    except ImportFileError as exc:
+        return None, build_error_response(str(exc), 400, 'invalid_import_file')
+
+
+def _member_import_admin_gym():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return None, None, forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    if not gym_settings:
+        return admin_user, None, build_error_response(
+            'Configurá tu gimnasio antes de importar socios', 400, 'gym_not_configured')
+    return admin_user, gym_settings, None
+
+
+@app.route('/api/v1/admin/members/import/preview', methods=['POST'])
+@jwt_required()
+def preview_member_import():
+    _admin_user, _gym_settings, forbidden = _member_import_admin_gym()
+    if forbidden:
+        return forbidden
+    table, error = _read_member_import_upload()
+    if error:
+        return error
+    headers, rows = table
+    return jsonify({
+        'success': True,
+        'headers': headers,
+        'total_rows': len(rows),
+        'sample_rows': [[preview_cell_text(c) for c in row] for row in rows[:5]],
+        'fields': fields_spec(),
+        'suggested_mapping': suggest_mapping(headers),
+    })
+
+
+@app.route('/api/v1/admin/members/import', methods=['POST'])
+@jwt_required()
+def import_members():
+    """Valida (dry_run=true) o importa socios al gimnasio del admin.
+
+    Socios existentes (mismo DNI en el gimnasio o mismo email) se saltean, así que
+    reimportar el mismo archivo no duplica datos.
+    """
+    admin_user, gym_settings, forbidden = _member_import_admin_gym()
+    if forbidden:
+        return forbidden
+    table, error = _read_member_import_upload()
+    if error:
+        return error
+    headers, rows = table
+
+    try:
+        raw_mapping = json.loads(request.form.get('mapping') or '{}')
+        if not isinstance(raw_mapping, dict):
+            raise ValueError
+    except ValueError:
+        return build_error_response('Mapeo de columnas inválido', 400, 'validation_error')
+    try:
+        mapping = validate_mapping(raw_mapping, len(headers))
+    except ImportFileError as exc:
+        return build_error_response(str(exc), 400, 'validation_error')
+
+    dry_run = (request.form.get('dry_run') or 'true').lower() != 'false'
+    members = build_member_rows(rows, mapping)
+
+    dnis = {m.data['dni'] for m in members if m.data.get('dni')}
+    emails = {m.data['email'] for m in members if m.data.get('email')}
+    existing_dni = set()
+    if dnis:
+        existing_dni = {
+            row.dni for row in User.query.with_entities(User.dni)
+            .filter(User.gym_settings_id == gym_settings.id, User.dni.in_(dnis)).all()
+        }
+    existing_email = {}
+    if emails:
+        existing_email = {
+            row.email: row.gym_settings_id for row in User.query.with_entities(User.email, User.gym_settings_id)
+            .filter(User.email.in_(emails)).all()
+        }
+
+    results = []
+    to_create = []
+    for member in members:
+        status = 'error' if member.errors else 'create'
+        messages = list(member.errors) + list(member.warnings)
+        if status == 'create':
+            if member.data.get('dni') in existing_dni:
+                status = 'existing'
+                messages.insert(0, 'Ya existe un socio con este DNI en el gimnasio.')
+            elif member.data.get('email') in existing_email:
+                if existing_email[member.data['email']] == gym_settings.id:
+                    status = 'existing'
+                    messages.insert(0, 'Ya existe un socio con este email en el gimnasio.')
+                else:
+                    status = 'error'
+                    messages.insert(0, 'El email ya está registrado en otro gimnasio.')
+        if status == 'create':
+            to_create.append(member)
+        results.append({
+            'row': member.row_number,
+            'name': ' '.join(p for p in (member.data.get('name'), member.data.get('last_name')) if p),
+            'dni': member.data.get('dni'),
+            'email': member.data.get('email'),
+            'status': status,
+            'messages': messages,
+        })
+
+    summary = {
+        'total': len(results),
+        'to_create': len(to_create),
+        'existing': sum(1 for r in results if r['status'] == 'existing'),
+        'errors': sum(1 for r in results if r['status'] == 'error'),
+        'warnings': sum(1 for m in members if m.warnings),
+    }
+
+    if not dry_run and to_create:
+        for member in to_create:
+            data = member.data
+            initials = (data['name'][:1] + (data.get('last_name') or data['name'][1:2])[:1]).upper() or 'U'
+            db.session.add(User(
+                email=data.get('email'),
+                # Contraseña aleatoria no comunicada: el socio no puede entrar hasta que se le asigne una.
+                password=bcrypt.generate_password_hash(secrets.token_urlsafe(32)).decode('utf-8'),
+                name=data['name'],
+                last_name=data.get('last_name'),
+                avatar_initials=initials,
+                role='cliente',
+                gym_settings_id=gym_settings.id,
+                dni=data.get('dni'),
+                phone=data.get('phone'),
+                birth_date=data.get('birth_date'),
+                medical_certificate_until=data.get('medical_certificate_until'),
+                notes=data.get('notes'),
+                # null() explícito: con None SQLAlchemy aplicaría el default 'mensual' e inventaría un abono.
+                plan=data.get('plan') or null(),
+                plan_end_date=data.get('plan_end_date'),
+                plan_status=data['plan_status'],
+                membership_start=data.get('membership_start'),
+            ))
+        create_audit_log(
+            'members_imported',
+            'gym_settings',
+            entity_id=gym_settings.id,
+            actor_user_id=admin_user.id,
+            detail=(f'created={summary["to_create"]};existing={summary["existing"]};'
+                    f'errors={summary["errors"]};total={summary["total"]}'),
+        )
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return build_error_response(
+                'Otro proceso cargó socios con el mismo DNI o email mientras importabas. Volvé a validar el archivo.',
+                409, 'import_conflict')
+
+    return jsonify({
+        'success': True,
+        'dry_run': dry_run,
+        'imported': 0 if dry_run else summary['to_create'],
+        'summary': summary,
+        'rows': results,
     })
 
 

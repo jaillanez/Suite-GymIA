@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { mountMemberImport } from "./member-import.js";
 
 /**
  * @param {{ apiCall: Function, formatDate: Function, navigate?: (page: string) => void }} deps
@@ -610,7 +611,9 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
           (user) => `
             <tr style="border-bottom:1px solid var(--border);">
               <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.name)} ${escapeHtml(user.last_name || "")}</td>
-              <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${escapeHtml(user.email)}</td>
+              <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${escapeHtml(user.email || "-")}${
+                user.dni ? `<div style="font-size:11px;">DNI ${escapeHtml(user.dni)}</div>` : ""
+              }</td>
               <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.gym_name || "-")}</td>
               <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${escapeHtml(user.plan || "Sin plan")}</span></td>
               <td style="padding:12px 8px; text-align:center;">
@@ -640,6 +643,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         .join("");
 
     container.innerHTML = `
+      <div id="admin-member-import"></div>
       <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border); margin-bottom:20px;">
         <h4 style="font-size:14px; margin-bottom:12px;">Crear cliente y vincular gimnasio</h4>
         <form id="admin-create-client-form" style="display:grid; gap:10px;">
@@ -718,6 +722,11 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         </div>
       </div>
     `;
+
+    mountMemberImport(document.getElementById("admin-member-import"), {
+      apiCall,
+      onImported: () => loadAdminUsers(),
+    });
 
     const form = document.getElementById("admin-create-client-form");
     const message = document.getElementById("admin-users-message");

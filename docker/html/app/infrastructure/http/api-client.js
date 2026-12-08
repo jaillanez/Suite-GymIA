@@ -29,7 +29,9 @@ function normalizeErrorPayload(payload, fallback) {
  * @param {RequestInit} [options]
  */
 export async function apiCallRaw(endpoint, options = {}) {
-  const headers = { "Content-Type": "application/json" };
+  // Con FormData el navegador arma el Content-Type multipart (con boundary): no hay que fijarlo.
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
+  const headers = isFormData ? {} : { "Content-Type": "application/json" };
   const token = getToken();
   const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
   const { signal, timeoutId } = buildTimeoutSignal(timeoutMs);
