@@ -1,0 +1,88 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+`AGENTS.md` (root) and `backend/AGENT.md` hold the product vision and the target architecture. Read them before any large change. **The target stack they describe (FastAPI, Pydantic, Alembic, Next.js/TypeScript, a backend split per domain) is not what runs today.** The code that actually runs is described below. Follow the architecture principles from those files (multi-tenant isolation, idempotency, audit logs, nothing hardcoded or mocked, AI kept behind rules), and keep your changes in line with the code as it exists. Don't migrate the stack unless asked.
+
+## Running locally
+
+Everything runs through Docker Compose from `docker/`. The commit history keeps the setup compatible with docker-compose v1, so `docker-compose` works as well as `docker compose`.
+
+```bash
+cd docker
+docker compose up -d --build          # db, api (container "GymIA"), api_facturacion, nginx
+docker compose up -d --build api      # rebuild only the main API after backend edits
+docker compose restart nginx          # fix for 404/502 after a rebuild
+docker logs GymIA                     # main API logs
+docker exec -it gymia_db psql -U gymia_user -d gymia
+```
+
+- The containers have no hot reload. Backend changes need a rebuild or restart of `api` or `api_facturacion`. The frontend (`docker/html`) is bind-mounted read-only into nginx, so a browser refresh picks up changes.
+- Ports: nginx `http://localhost:4343`, main API directly on `:5001`, billing API directly on `:5002`, Postgres on `:5432`.
+- Secrets (`MP_ACCESS_TOKEN`, `MP_PUBLIC_KEY`, `GEMINI_API_KEY`, `DB_PASSWORD`, `JWT_SECRET_KEY`) come from `docker/.env`. See `backend/main_api/.env.example`.
+- Test logins: `admin@gymia.com` / `admin123` (or `321`) and `excelencia@gymia.com` / `Excelencia-159`.
+
+### Local DB on this Mac: native Postgres, no Docker
+On the developer's Mac the database lives in the native Homebrew Postgres (`postgresql@18`, port 5432), not in the `gymia_db` container. Never create or migrate tables via Docker there.
+- DB `gymia`, owned by role `gymia_user`. The credentials are in `backend/main_api/.env` (gitignored).
+- `DATABASE_URL` must use `postgresql+psycopg2://...`. The unpinned SQLAlchemy resolves to 2.1, which defaults to the `psycopg` v3 driver, and that driver is not installed.
+- Python venv: `backend/main_api/.venv` (Python 3.13). It needs `psycopg2-binary>=2.9.10`, because the pinned 2.9.9 has no 3.13 wheel. It also needs `requests`, which `app.py` imports but `requirements.txt` doesn't list.
+- Build or update the tables with `cd backend/main_api && .venv/bin/python -c "import app"`, which runs `create_all()` and `ensure_schema_updates()`. Run the API with `.venv/bin/python app.py` (port from `PORT` in `.env`).
+- No users are seeded: create the first admin and gym yourself.
+
+## Tests / validation
+
+The repo has no unit test suite and no linter config. Validation is done with bash smoke scripts that call the running stack with curl:
+
+```bash
+cd docker
+BASE_URL=http://localhost:4343 ./smoke_phase0.sh   # health, login, main routes (also hits :5001/:5002 directly)
+BASE_URL=http://localhost:4343 ./smoke_phase1.sh   # permissions, idempotency, slots/waitlist, freeze/reactivate
+```
+
+The scripts default to `BASE_URL=http://localhost` (port 80), but local nginx listens on 4343, so pass the URL explicitly. Credentials can be overridden with `SMOKE_EMAIL`/`SMOKE_PASSWORD` (phase 0) and `SMOKE_ADMIN_EMAIL`/`SMOKE_ADMIN_PASSWORD` (phase 1). Run both after backend or frontend changes.
+
+## Architecture
+
+### Request routing (`docker/nginx/nginx.conf`)
+- `/api/facturacion/*` is rewritten to `/api/*` on `api_facturacion`. Every other `/api/*` request goes to the main `api`.
+- `/uploads/*` is rewritten to `/api/uploads/*` on the main API (gym logos, stored in the `uploads_data` volume).
+- `/reservas` and any single path segment `/<slug>` serve `reservas.html`. This is how per-gym public booking pages work: the slug is `gym_settings.gym_subdomain`. `/facturacion/` serves `facturacion.html`, and everything else falls back to `index.html`.
+- A new top-level static page with a one-segment path will be caught by the `/<slug>` rule unless it has an extension or its own `location`.
+
+### Backend: two Flask monoliths (single file each)
+- `backend/main_api/app.py` (~3k lines): every SQLAlchemy model, helper and route for auth, profile, routines/workouts/progress, schedules, class sessions, admin, billing (freeze/reactivate, MercadoPago preference and webhook), the GymIA chat (Gemini over REST, `gemini-2.5-flash`), support conversations and gym settings/branding. It runs under gunicorn (4 workers) in the container.
+- `backend/facturacion_api/app.py`: a separate, smaller MercadoPago billing service (plans, invoices, subscriptions, card token, process payment, webhook). It uses the same Postgres database.
+- **Schema management has no Alembic.** At import time, `db.create_all()` runs, then `ensure_schema_updates()`, which applies idempotent raw `ALTER TABLE ... ADD COLUMN` statements. To add a column to an existing table, add the model field *and* a guarded `ALTER TABLE` in `ensure_schema_updates()`. Otherwise existing databases will not get the column.
+- Cross-cutting helpers in `app.py` to reuse rather than reimplement:
+  - `build_error_response` (structured errors)
+  - the `before_request`/`after_request` hooks (`correlation_id`)
+  - `replay_idempotent_response`/`store_idempotent_response` (the `Idempotency-Key` header, stored in `IdempotencyRequest`)
+  - `create_audit_log`
+  - `require_admin_or_403`/`get_role_or_403`
+  - `get_gym_settings_for_user`/`get_gym_settings_for_subdomain` (tenant resolution)
+- **Multi-tenancy:** the tenant is a `GymSettings` row. Admins own it through `gym_settings.admin_id`, and members belong to it through `users.gym_settings_id`. Admin, dashboard, invoice and class queries must filter by the caller's gym. Public endpoints (`/api/gym/public/<subdomain>`, `/api/gym/classes`, `/api/auth/gyms`) resolve the gym by subdomain.
+- **Scheduling model:** `ClassSession` holds sessions with capacity, generated from a `ClassRecurrenceRule` by `materialize_recurring_class_sessions`. Members book with `ClassBooking`, and the public booking page uses `PublicClassBooking`. Both count toward capacity and the waitlist (`promote_next_waitlist_for_session`). Member bookings consume or refund `users.class_credits`. `GET /api/schedules` merges the legacy `Schedule` rows with both booking tables and removes duplicates per session. Keep that merge consistent when you touch any of the three.
+- Flask route order matters: `/uploads/<filename>` and the `/api/...` routes must be registered before the catch-all `/<subdomain>`.
+- Endpoint versioning is mixed: newer endpoints live under `/api/v1/...` (for example `/api/v1/operations/class-sessions` and `/api/v1/admin/...`) and older ones under `/api/...`. The frontend consumes both, so don't break existing contracts.
+
+### Frontend: vanilla ES modules, organized by domain (`docker/html/app/`)
+- The HTML pages (`index.html` login, `Menu.html` dashboard, `reservas.html` public bookings, `facturacion.html`) contain no business logic. Each one loads a single `<script type="module">` entry point, for example `app/bootstrap/menu-bootstrap.js`.
+- The dashboard is built from three pieces:
+  - `shell/menu-definition.js`: a declarative menu that filters items by role.
+  - `router/dashboard-router.js`: section routing.
+  - `domains/<context>/...` modules: the section implementations.
+
+  `shell/window-actions.js` exposes the functions that legacy `onclick` handlers call.
+- Roles are `'admin'` and `'cliente'`. Page access lives in `core/auth/authorization.js` (`PAGE_ACCESS_RULES`). Add new pages there and to `AppPageId` in `core/contracts/types.js`.
+- All HTTP calls go through `infrastructure/http/api-client.js`, which handles timeouts, error normalization and the expired-session redirect. The JWT is stored in `localStorage` under `gymia_token`.
+- Domains talk to each other through `infrastructure/events/event-bus.js` with event names from `core/events/event-types.js`. Don't import across domains. DTOs are JSDoc typedefs in `core/contracts/types.js`.
+- Default brand colors: teal `#1a5f66` and orange `#e68a00`.
+
+### Stale duplicates
+`Menu.html`, `index.html.html`, `style.css` and the images at the repo root and directly under `docker/` (outside `docker/html/`) are leftover copies that nginx does not serve. Edit `docker/html/` for the frontend, and edit only `backend/main_api` and `backend/facturacion_api` for the backend.
+
+## Workflow notes
+- Work local-first: implement and validate locally (smokes), then deploy to the server in batches.
+- `docs/ROADMAP_FASES.md` tracks phased work. Phases 0 and 1 are done, and Phase 2 and later (CRM, rewards, nutrition, command center, IoT) are pending. `docs/API.md` and `docs/DATABASE.md` contain reference docs.
+- When you change behavior covered there, update the changelog and the status lists in `AGENTS.md`, which the project keeps current.
