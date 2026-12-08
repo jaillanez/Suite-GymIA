@@ -1,3 +1,5 @@
+import { escapeHtml } from "../../../core/security/html.js";
+
 /**
  * @param {{ apiCall: Function, formatDate: Function, navigate?: (page: string) => void }} deps
  *   navigate: lo provee el dashboard para abrir otra sección (tarjetas del Panel Admin).
@@ -69,24 +71,24 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
             .map(
               (session) => `
             <tr style="border-bottom:1px solid var(--border); ${session.is_active === false ? 'opacity:0.6;' : ''}">
-              <td style="padding:10px 8px; font-size:13px;">${session.class_type}</td>
+              <td style="padding:10px 8px; font-size:13px;">${escapeHtml(session.class_type)}</td>
               <td style="padding:10px 8px; font-size:12px; color:var(--text-muted);">
                 ${session.is_active === false ? '<span style="padding:3px 8px; border-radius:999px; border:1px solid rgba(255,107,107,0.35); background:rgba(255,107,107,0.12); color:var(--danger); font-weight:700;">Deshabilitada</span>' : '<span style="padding:3px 8px; border-radius:999px; border:1px solid rgba(78,205,196,0.35); background:rgba(78,205,196,0.12); color:var(--success); font-weight:700;">Activa</span>'}
                 ${session.recurrence_id ? `<span style="margin-left:6px; padding:3px 8px; border-radius:999px; border:1px solid rgba(26,95,102,0.25); background:rgba(26,95,102,0.08); color:var(--teal); font-weight:700;">Repite${session._seriesCount ? ` · ${session._seriesCount}` : ''}</span>` : ''}
               </td>
               <td style="padding:10px 8px; font-size:13px; color:var(--text-muted);">${new Date(session.starts_at).toLocaleString('es-AR')}</td>
-              <td style="padding:10px 8px; font-size:13px;">${session.instructor}</td>
-              <td style="padding:10px 8px; font-size:13px;">${session.room}</td>
+              <td style="padding:10px 8px; font-size:13px;">${escapeHtml(session.instructor)}</td>
+              <td style="padding:10px 8px; font-size:13px;">${escapeHtml(session.room)}</td>
               <td style="padding:10px 8px; text-align:center; font-size:13px;">
                 <span style="padding:4px 10px; background:rgba(78,205,196,0.15); color:var(--success); border-radius:20px; font-size:11px; font-weight:700;">
-                  ${session.spots_available}/${session.capacity}
+                  ${escapeHtml(session.spots_available)}/${escapeHtml(session.capacity)}
                 </span>
               </td>
-              <td style="padding:10px 8px; text-align:center; font-size:13px;">${session.waitlist_count}</td>
+              <td style="padding:10px 8px; text-align:center; font-size:13px;">${escapeHtml(session.waitlist_count)}</td>
               <td style="padding:10px 8px; text-align:right; font-size:13px;">
-                <button type="button" class="session-edit-btn" data-session-id="${session.id}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Editar</button>
-                <button type="button" class="session-duplicate-btn" data-session-id="${session.id}" style="padding:6px 10px; margin-right:6px; background:rgba(26,95,102,0.12); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer;">Otro día</button>
-                <button type="button" class="session-delete-btn" data-session-id="${session.id}" style="padding:6px 10px; background:rgba(255,107,107,0.12); border:1px solid rgba(255,107,107,0.35); border-radius:8px; color:var(--danger); cursor:pointer;">${session.recurrence_id ? 'Detener' : 'Eliminar'}</button>
+                <button type="button" class="session-edit-btn" data-session-id="${escapeHtml(session.id)}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer;">Editar</button>
+                <button type="button" class="session-duplicate-btn" data-session-id="${escapeHtml(session.id)}" style="padding:6px 10px; margin-right:6px; background:rgba(26,95,102,0.12); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer;">Otro día</button>
+                <button type="button" class="session-delete-btn" data-session-id="${escapeHtml(session.id)}" style="padding:6px 10px; background:rgba(255,107,107,0.12); border:1px solid rgba(255,107,107,0.35); border-radius:8px; color:var(--danger); cursor:pointer;">${session.recurrence_id ? 'Detener' : 'Eliminar'}</button>
               </td>
             </tr>
           `,
@@ -229,8 +231,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
           </div>
 
           <div style="margin-top:12px; padding:10px 12px; background:var(--card); border:1px solid var(--border); border-radius:12px;">
-            <div style="font-size:13px; font-weight:800;">${sourceSession.class_type}</div>
-            <div style="margin-top:3px; font-size:12px; color:var(--text-muted);">${sourceSession.instructor} · ${sourceSession.room} · ${sourceSession.capacity} cupos</div>
+            <div style="font-size:13px; font-weight:800;">${escapeHtml(sourceSession.class_type)}</div>
+            <div style="margin-top:3px; font-size:12px; color:var(--text-muted);">${escapeHtml(sourceSession.instructor)} · ${escapeHtml(sourceSession.room)} · ${escapeHtml(sourceSession.capacity)} cupos</div>
           </div>
 
           <div style="margin-top:12px; display:grid; gap:10px;">
@@ -248,7 +250,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
             </div>
             <div style="display:grid; gap:6px;">
               <label style="font-size:12px; color:var(--text-muted);">Sala (opcional)</label>
-              <input id="duplicate-room" type="text" value="${sourceSession.room}" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text);">
+              <input id="duplicate-room" type="text" value="${escapeHtml(sourceSession.room)}" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text);">
             </div>
 
             <div id="duplicate-message" style="font-size:12px; color:var(--text-muted);"></div>
@@ -557,13 +559,13 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
               (user) => `
             <div style="display:flex; justify-content:space-between; padding:12px; background:var(--bg3); border-radius:8px; margin-bottom:8px;">
               <div>
-                <div style="font-weight:600;">${user.name}</div>
-                <div style="font-size:12px; color:var(--text-muted);">${user.email}</div>
+                <div style="font-weight:600;">${escapeHtml(user.name)}</div>
+                <div style="font-size:12px; color:var(--text-muted);">${escapeHtml(user.email)}</div>
               </div>
               <span style="padding:4px 10px; background:${
                 user.plan_status === "active" ? "rgba(78,205,196,0.15)" : "rgba(230,138,0,0.15)"
               }; color:${user.plan_status === "active" ? "var(--success)" : "var(--orange)"}; border-radius:20px; font-size:11px; font-weight:700;">
-                ${user.plan || "Sin plan"}
+                ${escapeHtml(user.plan || "Sin plan")}
               </span>
             </div>
           `,
@@ -596,8 +598,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
 
     const gymOptions = gymsData.gyms
       .map(
-        (gym) => `<option value="${gym.id}">${gym.gym_name || "Mi Gimnasio"}${
-          gym.gym_subdomain ? ` (${gym.gym_subdomain})` : ""
+        (gym) => `<option value="${escapeHtml(gym.id)}">${escapeHtml(gym.gym_name || "Mi Gimnasio")}${
+          gym.gym_subdomain ? ` (${escapeHtml(gym.gym_subdomain)})` : ""
         }</option>`,
       )
       .join("");
@@ -607,10 +609,10 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         .map(
           (user) => `
             <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 8px; font-size:13px;">${user.name} ${user.last_name || ""}</td>
-              <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${user.email}</td>
-              <td style="padding:12px 8px; font-size:13px;">${user.gym_name || "-"}</td>
-              <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${user.plan || "Sin plan"}</span></td>
+              <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.name)} ${escapeHtml(user.last_name || "")}</td>
+              <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${escapeHtml(user.email)}</td>
+              <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.gym_name || "-")}</td>
+              <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${escapeHtml(user.plan || "Sin plan")}</span></td>
               <td style="padding:12px 8px; text-align:center;">
                 <span style="padding:4px 10px; background:${
                   user.plan_status === "active" ? "rgba(78,205,196,0.15)" : "rgba(255,107,107,0.15)"
@@ -625,12 +627,12 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
                   ${user.role === "admin" ? "Admin" : "Cliente"}
                 </span>
               </td>
-              <td style="padding:12px 8px; text-align:center; font-weight:700;">${user.class_credits ?? 0}</td>
+              <td style="padding:12px 8px; text-align:center; font-weight:700;">${escapeHtml(user.class_credits ?? 0)}</td>
               <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_from ? formatDate(user.class_credits_from) : "-"}</td>
               <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_until ? formatDate(user.class_credits_until) : "-"}</td>
               <td style="padding:12px 8px; text-align:right; white-space:nowrap;">
-                <button type="button" class="user-edit-credits-btn" data-user-id="${user.id}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
-                <button type="button" class="user-add-credits-btn" data-user-id="${user.id}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>
+                <button type="button" class="user-edit-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
+                <button type="button" class="user-add-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>
               </td>
             </tr>
           `,
@@ -938,9 +940,9 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
               .map(
                 (invoice) => `
               <tr style="border-bottom:1px solid var(--border);">
-                <td style="padding:12px 8px; font-size:13px;">${invoice.invoice_number || `#${invoice.id}`}</td>
+                <td style="padding:12px 8px; font-size:13px;">${escapeHtml(invoice.invoice_number || `#${invoice.id}`)}</td>
                 <td style="padding:12px 8px; font-size:13px;">${invoice.date ? formatDate(invoice.date) : "-"}</td>
-                <td style="padding:12px 8px; font-size:13px;">${invoice.description || "-"}</td>
+                <td style="padding:12px 8px; font-size:13px;">${escapeHtml(invoice.description || "-")}</td>
                 <td style="padding:12px 8px; font-size:13px; text-align:right; color:var(--orange-light); font-weight:600;">$${(invoice.amount || 0).toLocaleString()}</td>
                 <td style="padding:12px 8px; text-align:center;">
                   <span style="padding:4px 10px; background:${

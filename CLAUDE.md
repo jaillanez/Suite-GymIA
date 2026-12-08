@@ -77,6 +77,7 @@ The scripts default to `BASE_URL=http://localhost` (port 80), but local nginx li
   `shell/window-actions.js` exposes the functions that legacy `onclick` handlers call.
 - Roles are `'admin'` and `'cliente'`. Page access lives in `core/auth/authorization.js` (`PAGE_ACCESS_RULES`). Add new pages there and to `AppPageId` in `core/contracts/types.js`.
 - All HTTP calls go through `infrastructure/http/api-client.js`, which handles timeouts, error normalization and the expired-session redirect. The JWT is stored in `localStorage` under `gymia_token`.
+- Rendering is mostly template strings assigned to `innerHTML`. Wrap every value that comes from the server or the user in `escapeHtml` from `core/security/html.js` (text and quoted attributes alike). Don't escape values set via `textContent`, `confirm()` or `prompt()`. Public registration lets anyone store arbitrary names that admins later view.
 - Domains talk to each other through `infrastructure/events/event-bus.js` with event names from `core/events/event-types.js`. Don't import across domains. DTOs are JSDoc typedefs in `core/contracts/types.js`.
 - Default brand colors: teal `#1a5f66` and orange `#e68a00`.
 
