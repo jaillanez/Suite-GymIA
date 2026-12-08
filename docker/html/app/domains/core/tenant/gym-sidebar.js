@@ -3,12 +3,12 @@ export function createGymSidebarHandlers({ apiCall }) {
     try {
       const settings = await apiCall("/gym/settings");
       if (settings) {
-        if (settings.gym_name) {
-          const nameParts = settings.gym_name.split(" ");
-          const lastPart = nameParts[nameParts.length - 1];
-          const firstParts = nameParts.slice(0, -1).join(" ");
-          document.getElementById("sidebar-gym-name").textContent = firstParts || lastPart;
-          document.getElementById("sidebar-gym-suffix").textContent = lastPart;
+        const nameParts = (settings.gym_name || "").trim().split(/\s+/).filter(Boolean);
+        if (nameParts.length) {
+          // La última palabra va resaltada (naranja); con una sola palabra se muestra entera, sin duplicar.
+          const lastPart = nameParts.length > 1 ? nameParts.pop() : "";
+          document.getElementById("sidebar-gym-name").textContent = nameParts.join(" ");
+          document.getElementById("sidebar-gym-suffix").textContent = lastPart ? ` ${lastPart}` : "";
         }
         if (settings.logo_url) {
           document.getElementById("sidebar-logo").src = settings.logo_url;
