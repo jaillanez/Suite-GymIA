@@ -22,6 +22,7 @@ from member_profile import (
     validate_member_update,
     validate_new_password,
 )
+from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
     parse_start_date,
     period_end,
@@ -129,7 +130,8 @@ def parse_iso_datetime(raw_value):
     if not raw_value:
         return None
     try:
-        return datetime.fromisoformat(raw_value.replace('Z', '+00:00'))
+        # Las clases se guardan en hora local sin zona: si llega con zona, se convierte.
+        return to_local_naive(datetime.fromisoformat(raw_value.replace('Z', '+00:00')))
     except Exception:
         return None
 
@@ -586,7 +588,7 @@ def normalize_user_class_credits(user):
     if total < credits:
         total = credits
     user.class_credits_total = total
-    today = datetime.utcnow().date()
+    today = local_now().date()
 
     if user.class_credits_until and today > user.class_credits_until:
         user.class_credits = 0
@@ -603,7 +605,7 @@ def user_has_unlimited_classes(user, today=None):
     """True si el socio tiene un abono libre (sin tope de clases) vigente hoy."""
     if not user or not user.membership_type_id or user.plan_status != 'active':
         return False
-    today = today or datetime.utcnow().date()
+    today = today or local_now().date()
     if user.plan_end_date and today > user.plan_end_date:
         return False
     if user.class_credits_from and today < user.class_credits_from:
@@ -612,23 +614,47 @@ def user_has_unlimited_classes(user, today=None):
     return bool(membership_type and membership_type.class_credits is None)
 
 
-def consume_user_class_credit(user):
-    if user_has_unlimited_classes(user):
-        return True
-    available = normalize_user_class_credits(user)
-    if available <= 0:
-        return False
-    user.class_credits = max(available - 1, 0)
-    return True
+def get_booking_error(user, class_date):
+    """Motivo por el que el socio no puede reservar una clase en class_date, o None."""
+    normalize_user_class_credits(user)
+    return booking_error(
+        class_date,
+        plan_status=user.plan_status,
+        plan_end=user.plan_end_date,
+        credits=int(user.class_credits or 0),
+        credits_from=user.class_credits_from,
+        credits_until=user.class_credits_until,
+        unlimited=user_has_unlimited_classes(user, class_date),
+    )
 
 
-def refund_user_class_credit(user):
-    if user_has_unlimited_classes(user):
+def consume_user_class_credit(user, class_date):
+    """Descuenta la clase y devuelve None, o devuelve el motivo si el socio no puede reservar."""
+    error = get_booking_error(user, class_date)
+    if error:
+        return error
+    if not user_has_unlimited_classes(user, class_date):
+        user.class_credits = int(user.class_credits or 0) - 1
+    return None
+
+
+def refund_user_class_credit(user, class_date):
+    if user_has_unlimited_classes(user, class_date):
         # Con abono libre la reserva no descontó nada: no hay crédito que devolver.
         return int(user.class_credits or 0)
     normalize_user_class_credits(user)
     user.class_credits = max(int(user.class_credits or 0), 0) + 1
     return user.class_credits
+
+
+def lock_for_booking(model, row_id):
+    """Relee la fila bloqueándola: dos reservas simultáneas no pueden usar el mismo lugar o crédito."""
+    return model.query.filter_by(id=row_id).populate_existing().with_for_update().first()
+
+
+def confirmed_bookings_count(session_id):
+    return (ClassBooking.query.filter_by(session_id=session_id, status='confirmed').count()
+            + PublicClassBooking.query.filter_by(session_id=session_id, status='confirmed').count())
 
 
 def should_refund_credit_on_cancel(session):
@@ -640,8 +666,7 @@ def should_refund_credit_on_cancel(session):
     if settings and settings.cancel_without_penalty_hours is not None:
         allowed_hours = max(int(settings.cancel_without_penalty_hours), 0)
 
-    hours_until_class = (session.starts_at - datetime.utcnow()).total_seconds() / 3600
-    return hours_until_class >= allowed_hours
+    return can_cancel_without_penalty(session.starts_at, local_now(), allowed_hours)
 
 
 def resequence_public_waitlist(session_id):
@@ -651,38 +676,43 @@ def resequence_public_waitlist(session_id):
 
 
 def promote_next_waitlist_for_session(session_id):
-    class_next = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position.asc(), ClassBooking.created_at.asc()).first()
-    public_next = PublicClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(PublicClassBooking.waitlist_position.asc(), PublicClassBooking.created_at.asc()).first()
+    """Confirma al primero de la lista que pueda usar el lugar y le descuenta la clase.
 
-    if not class_next and not public_next:
+    Quien ya no puede reservar (sin clases, abono vencido o congelado) se saltea y sigue en espera.
+    """
+    session = ClassSession.query.get(session_id)
+    if not session or not session.starts_at or session.starts_at <= local_now():
         return None
 
-    promote_public = False
-    if public_next and not class_next:
-        promote_public = True
-    elif public_next and class_next and public_next.created_at <= class_next.created_at:
-        promote_public = True
+    waiting = [('member', b) for b in ClassBooking.query.filter_by(session_id=session_id, status='waitlist').all()]
+    waiting += [('public', b) for b in PublicClassBooking.query.filter_by(session_id=session_id, status='waitlist').all()]
+    waiting.sort(key=lambda item: (item[1].created_at or datetime.min, item[1].id))
 
-    if promote_public:
-        public_next.status = 'confirmed'
-        public_next.waitlist_position = None
+    for kind, booking in waiting:
+        if kind == 'member':
+            user_id = booking.user_id
+        else:
+            user_id = db.session.query(User.id).filter(User.email == booking.client_email).scalar()
+        user = lock_for_booking(User, user_id) if user_id else None
+        if not user or consume_user_class_credit(user, session.starts_at.date()):
+            continue
+
+        booking.status = 'confirmed'
+        booking.waitlist_position = None
         resequence_public_waitlist(session_id)
-        return {'type': 'public', 'id': public_next.id}
-
-    class_next.status = 'confirmed'
-    class_next.waitlist_position = None
-    remaining = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position.asc()).all()
-    for index, wait_item in enumerate(remaining, start=1):
-        wait_item.waitlist_position = index
-    return {'type': 'member', 'id': class_next.id}
+        remaining = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position.asc()).all()
+        for index, wait_item in enumerate(remaining, start=1):
+            wait_item.waitlist_position = index
+        return {'type': kind, 'id': booking.id}
+    return None
 
 
 def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
     if not gym_settings_id or not isinstance(horizon_days, int) or horizon_days <= 0:
         return
 
-    now_utc = datetime.utcnow()
-    until_utc = now_utc + timedelta(days=horizon_days)
+    now_local = local_now()
+    until_local = now_local + timedelta(days=horizon_days)
 
     rules = ClassRecurrenceRule.query.filter_by(gym_settings_id=gym_settings_id, is_active=True).all()
     if not rules:
@@ -695,19 +725,19 @@ def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
 
         first = rule.anchor_starts_at
         # Find first occurrence within [now, until)
-        while first < now_utc:
+        while first < now_local:
             first = first + timedelta(days=7)
 
         existing_rows = db.session.query(ClassSession.starts_at).filter(
             ClassSession.recurrence_id == rule.id,
             ClassSession.starts_at >= first - timedelta(days=7),
-            ClassSession.starts_at < until_utc,
+            ClassSession.starts_at < until_local,
         ).all()
         existing = {row[0] for row in existing_rows}
 
         next_dt = first
         to_add = []
-        while next_dt < until_utc:
+        while next_dt < until_local:
             if next_dt not in existing:
                 to_add.append(ClassSession(
                     class_type=rule.class_type,
@@ -1225,10 +1255,8 @@ def get_schedules():
     if not user:
         return build_error_response('Usuario no encontrado', 404, 'not_found')
 
-    now_local = datetime.now()
-    now_utc = datetime.utcnow()
+    now_local = local_now()
     history_since_local = now_local - timedelta(days=180)
-    history_since_utc = now_utc - timedelta(days=180)
 
     schedules = []
 
@@ -1261,13 +1289,13 @@ def get_schedules():
         ClassSession, ClassBooking.session_id == ClassSession.id
     ).filter(
         ClassBooking.user_id == user.id,
-        ClassSession.starts_at >= history_since_utc,
+        ClassSession.starts_at >= history_since_local,
         ClassBooking.status.in_(['confirmed', 'waitlist'])
     ).all()
 
     for booking, session in member_bookings:
         session_date = session.starts_at
-        segment = 'history' if session_date and session_date < now_utc else 'upcoming'
+        segment = 'history' if session_date and session_date < now_local else 'upcoming'
         derived_status = booking.status
         if segment == 'history' and booking.status == 'confirmed':
             derived_status = 'consumido'
@@ -1290,13 +1318,13 @@ def get_schedules():
         ClassSession, PublicClassBooking.session_id == ClassSession.id
     ).filter(
         PublicClassBooking.client_email == user.email,
-        ClassSession.starts_at >= history_since_utc,
+        ClassSession.starts_at >= history_since_local,
         PublicClassBooking.status.in_(['confirmed', 'waitlist'])
     ).all()
 
     for booking, session in public_bookings:
         session_date = session.starts_at
-        segment = 'history' if session_date and session_date < now_utc else 'upcoming'
+        segment = 'history' if session_date and session_date < now_local else 'upcoming'
         derived_status = booking.status
         if segment == 'history' and booking.status == 'confirmed':
             derived_status = 'consumido'
@@ -1523,7 +1551,7 @@ def list_class_sessions():
         # Keep a rolling window of upcoming recurring sessions for admin screens.
         materialize_recurring_class_sessions(gym_settings.id, 84)
 
-    query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
+    query = ClassSession.query.filter(ClassSession.starts_at >= local_now())
     if gym_settings:
         query = query.filter(ClassSession.gym_settings_id == gym_settings.id)
 
@@ -1707,12 +1735,14 @@ def book_class_session_v1(session_id):
     if replay:
         return replay
 
-    session = ClassSession.query.get(session_id)
+    session = lock_for_booking(ClassSession, session_id)
     if not session:
         return build_error_response('Clase no encontrada', 404, 'not_found')
 
     if getattr(session, 'is_active', True) is False:
         return build_error_response('La clase está deshabilitada', 400, 'validation_error')
+    if session.starts_at <= local_now():
+        return build_error_response('La clase ya empezó', 400, 'validation_error')
 
     user_gym = get_gym_settings_for_user(user)
     if user_gym and session.gym_settings_id and session.gym_settings_id != user_gym.id:
@@ -1734,10 +1764,13 @@ def book_class_session_v1(session_id):
         db.session.commit()
         return jsonify(payload), 200
 
-    confirmed_count = ClassBooking.query.filter_by(session_id=session_id, status='confirmed').count()
-    if confirmed_count < session.capacity:
-        if not consume_user_class_credit(user):
-            return build_error_response('No tenés clases disponibles para reservar', 400, 'validation_error')
+    user = lock_for_booking(User, user.id)
+    class_date = session.starts_at.date()
+    rule_error = get_booking_error(user, class_date)
+    if rule_error:
+        return build_error_response(rule_error, 400, 'validation_error')
+    if confirmed_bookings_count(session_id) < session.capacity:
+        consume_user_class_credit(user, class_date)
         booking = ClassBooking(session_id=session_id, user_id=user.id, status='confirmed')
     else:
         waitlist_position = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').count() + 1
@@ -1783,7 +1816,7 @@ def cancel_class_session_booking_v1(session_id):
 
     refunded = False
     if was_confirmed and should_refund_credit_on_cancel(session):
-        refund_user_class_credit(user)
+        refund_user_class_credit(user, session.starts_at.date())
         refunded = True
 
     if was_confirmed:
@@ -1885,8 +1918,8 @@ def retry_invoice_payment(invoice_id):
     invoice.transaction_id = invoice.transaction_id or f'RETRY-{datetime.utcnow().strftime("%Y%m%d%H%M%S")}'
 
     user.plan_status = 'active'
-    if not user.plan_end_date or user.plan_end_date < datetime.utcnow().date():
-        user.plan_end_date = datetime.utcnow().date() + timedelta(days=30)
+    if not user.plan_end_date or user.plan_end_date < local_now().date():
+        user.plan_end_date = local_now().date() + timedelta(days=30)
 
     create_audit_log('invoice_payment_retry', 'invoice', invoice.id, actor_user_id=user.id)
     db.session.commit()
@@ -1912,7 +1945,7 @@ def freeze_subscription():
         return build_error_response('Cantidad de días inválida', 400, 'validation_error')
 
     user.plan_status = 'frozen'
-    current_end = user.plan_end_date or datetime.utcnow().date()
+    current_end = user.plan_end_date or local_now().date()
     user.plan_end_date = current_end + timedelta(days=days)
 
     create_audit_log('subscription_frozen', 'subscription', actor_user_id=user.id, detail=f'days={days}')
@@ -1937,7 +1970,7 @@ def reactivate_subscription():
 
     user.plan_status = 'active'
     if not user.plan_end_date:
-        user.plan_end_date = datetime.utcnow().date() + timedelta(days=30)
+        user.plan_end_date = local_now().date() + timedelta(days=30)
 
     create_audit_log('subscription_reactivated', 'subscription', actor_user_id=user.id)
     db.session.commit()
@@ -2351,7 +2384,7 @@ def add_user_class_credits_as_admin(target_user_id):
     if not credits_until:
         return build_error_response('La fecha de vencimiento es obligatoria', 400, 'validation_error')
 
-    credits_from = parse_iso_date(data.get('class_credits_from')) or datetime.utcnow().date()
+    credits_from = parse_iso_date(data.get('class_credits_from')) or local_now().date()
     if credits_from > credits_until:
         return build_error_response('La fecha "desde" no puede ser mayor a "hasta"', 400, 'validation_error')
 
@@ -2571,7 +2604,7 @@ def _imported_class_credits(membership_type, data):
     No sabemos cuántas usó en el sistema anterior: se le cargan las del período completo.
     """
     end = data.get('plan_end_date')
-    today = datetime.utcnow().date()
+    today = local_now().date()
     if not membership_type or membership_type.class_credits is None or not end or end < today:
         return {}
     start = data.get('membership_start')
@@ -2627,7 +2660,7 @@ def _serialize_member_profile(member):
         'class_credits_until': iso(member.class_credits_until),
         'classes_unlimited': user_has_unlimited_classes(member),
         'membership_type': _serialize_membership_type(membership_type) if membership_type else None,
-        'suggested_start_date': renewal_start(member.plan_end_date, datetime.utcnow().date()).isoformat(),
+        'suggested_start_date': renewal_start(member.plan_end_date, local_now().date()).isoformat(),
         'app_access_enabled': member.app_access_enabled is not False,
         'created_at': iso(member.created_at),
     }
@@ -2671,6 +2704,9 @@ def update_member_profile(member_id):
         return jsonify(payload), 400
 
     changed_fields = []
+    if 'plan_end_date' in changes and member.class_credits_until and member.class_credits_until == member.plan_end_date:
+        # Si el profesor corre el vencimiento, las clases del período vencen con el abono.
+        member.class_credits_until = changes['plan_end_date']
     for key, value in changes.items():
         if getattr(member, key) != value:
             setattr(member, key, value)
@@ -2910,7 +2946,7 @@ def assign_member_membership(member_id):
     if not membership_type.is_active:
         return build_error_response('Ese abono está desactivado', 400, 'validation_error')
 
-    today = datetime.utcnow().date()
+    today = local_now().date()
     start, start_error = parse_start_date(data.get('start_date'), today)
     if start_error:
         return build_error_response(start_error, 400, 'validation_error')
@@ -3047,7 +3083,7 @@ def get_schedules_config():
         return forbidden
 
     gym_settings = get_gym_settings_for_user(user)
-    query = ClassSession.query.filter(ClassSession.starts_at >= datetime.utcnow())
+    query = ClassSession.query.filter(ClassSession.starts_at >= local_now())
     if gym_settings:
         query = query.filter(ClassSession.gym_settings_id == gym_settings.id)
     sessions = query.order_by(ClassSession.starts_at.asc()).all()
@@ -3357,7 +3393,7 @@ def get_gym_settings():
         'logo_url': settings.logo_url,
         'primary_color': settings.primary_color,
         'secondary_color': settings.secondary_color,
-        'cancel_without_penalty_hours': max(int(settings.cancel_without_penalty_hours or 1), 0),
+        'cancel_without_penalty_hours': max(int(1 if settings.cancel_without_penalty_hours is None else settings.cancel_without_penalty_hours), 0),
     })
 
 
@@ -3399,7 +3435,7 @@ def update_gym_settings():
         'address': settings.address,
         'phone': settings.phone,
         'email': settings.email,
-        'cancel_without_penalty_hours': max(int(settings.cancel_without_penalty_hours or 1), 0),
+        'cancel_without_penalty_hours': max(int(1 if settings.cancel_without_penalty_hours is None else settings.cancel_without_penalty_hours), 0),
     }})
 
 
@@ -3409,15 +3445,15 @@ def get_gym_classes():
     settings = get_gym_settings_for_subdomain(requested_subdomain) if requested_subdomain else GymSettings.query.first()
 
     # Public reservations: show sessions for the next 30 days, grouped by calendar date.
-    now_utc = datetime.utcnow()
-    until_utc = now_utc + timedelta(days=30)
+    now_local = local_now()
+    until_local = now_local + timedelta(days=30)
 
     if settings:
         materialize_recurring_class_sessions(settings.id, 30)
 
     query = ClassSession.query.filter(
-        ClassSession.starts_at >= now_utc,
-        ClassSession.starts_at < until_utc,
+        ClassSession.starts_at >= now_local,
+        ClassSession.starts_at < until_local,
         ClassSession.is_active.is_(True),
     )
     if settings:
@@ -3488,12 +3524,14 @@ def book_gym_class():
     # When booking by session_id, derive day/time/type from the session itself.
     session = None
     if session_id:
-        session = ClassSession.query.get(int(session_id))
+        session = lock_for_booking(ClassSession, int(session_id))
         if not session or not session.starts_at:
             return build_error_response('Clase no encontrada', 404, 'not_found')
 
         if getattr(session, 'is_active', True) is False:
             return build_error_response('La clase está deshabilitada', 400, 'validation_error')
+        if session.starts_at <= local_now():
+            return build_error_response('La clase ya empezó', 400, 'validation_error')
 
         if gym_settings_id and session.gym_settings_id and session.gym_settings_id != gym_settings_id:
             return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
@@ -3540,6 +3578,12 @@ def book_gym_class():
             'message': f'Ya tenías una reserva confirmada para {class_type} el {day} a las {time}'
         }), 200
     
+    class_date = session.starts_at.date() if session else (parse_iso_date(day) or local_now().date())
+    user = lock_for_booking(User, user.id)
+    rule_error = get_booking_error(user, class_date)
+    if rule_error:
+        return build_error_response(rule_error, 400, 'validation_error')
+
     booking = PublicClassBooking(
         session_id=int(session_id) if session_id else None,
         class_type=class_type,
@@ -3556,18 +3600,12 @@ def book_gym_class():
         if not booking.gym_settings_id:
             booking.gym_settings_id = session.gym_settings_id if session else booking.gym_settings_id
 
-        confirmed_count = ClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
-        public_confirmed = PublicClassBooking.query.filter_by(session_id=session.id, status='confirmed').count()
-
-        if confirmed_count + public_confirmed >= session.capacity:
+        if confirmed_bookings_count(session.id) >= session.capacity:
             booking.status = 'waitlist'
             booking.waitlist_position = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count() + 1
-        else:
-            if not consume_user_class_credit(user):
-                return build_error_response('No tenés clases disponibles para reservar', 400, 'validation_error')
-    elif booking.status == 'confirmed':
-        if not consume_user_class_credit(user):
-            return build_error_response('No tenés clases disponibles para reservar', 400, 'validation_error')
+
+    if booking.status == 'confirmed':
+        consume_user_class_credit(user, class_date)
 
     db.session.add(booking)
     create_audit_log('public_class_booking_created', 'public_class_booking', actor_user_id=user.id, detail=f'session_id={booking.session_id};status={booking.status}')
@@ -3621,7 +3659,7 @@ def cancel_public_gym_class_booking(booking_id):
 
     refunded = False
     if was_confirmed and should_refund_credit_on_cancel(session):
-        refund_user_class_credit(user)
+        refund_user_class_credit(user, session.starts_at.date())
         refunded = True
 
     if session_id and was_confirmed:
