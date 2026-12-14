@@ -41,6 +41,12 @@ export function createDashboardRouter(handlers) {
       handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
       return;
     }
+    if (page === 'admin-memberships') {
+      activateSection('section-admin-memberships');
+      handlers.loadMembershipTypes();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
     if (page === 'admin-invoices') {
       activateSection('section-admin-invoices');
       handlers.loadAdminInvoices();

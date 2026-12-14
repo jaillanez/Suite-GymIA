@@ -22,6 +22,13 @@ from member_profile import (
     validate_member_update,
     validate_new_password,
 )
+from membership_types import (
+    parse_start_date,
+    period_end,
+    renewal_start,
+    validate_duration_limit,
+    validate_membership_type,
+)
 from member_import import (
     ImportFileError,
     build_member_rows,
@@ -227,6 +234,8 @@ class User(db.Model):
     notes = db.Column(db.Text)
     # False para socios importados hasta que el admin les asigne una contraseña.
     app_access_enabled = db.Column(db.Boolean, default=True)
+    # Tipo de abono asignado; `plan` guarda su nombre para las pantallas que solo muestran texto.
+    membership_type_id = db.Column(db.Integer, db.ForeignKey('membership_types.id'), nullable=True)
     role = db.Column(db.String(20), default='cliente')
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -245,6 +254,23 @@ class GymSettings(db.Model):
     secondary_color = db.Column(db.String(7), default='#e68a00')
     cancel_without_penalty_hours = db.Column(db.Integer, default=1)
     admin_id = db.Column(db.Integer, db.ForeignKey('users.id'))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class MembershipType(db.Model):
+    """Abono que ofrece un gimnasio (p. ej. "Mensual libre", "2 veces por semana", "Pase diario")."""
+    __tablename__ = 'membership_types'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    name = db.Column(db.String(60), nullable=False)
+    description = db.Column(db.String(500))
+    price = db.Column(db.Numeric(12, 2), nullable=False, default=0)
+    duration_unit = db.Column(db.String(10), nullable=False, default='month')  # day | week | month
+    duration_count = db.Column(db.Integer, nullable=False, default=1)
+    # Clases por período; NULL = libre (reservar no consume créditos).
+    class_credits = db.Column(db.Integer, nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -459,6 +485,18 @@ def ensure_schema_updates():
         db.session.execute(text('ALTER TABLE users ADD COLUMN app_access_enabled BOOLEAN DEFAULT TRUE'))
         db.session.execute(text('UPDATE users SET app_access_enabled = TRUE WHERE app_access_enabled IS NULL'))
         db.session.commit()
+    if 'membership_type_id' not in user_columns:
+        # La tabla membership_types ya existe: create_all() corre antes que esta función.
+        db.session.execute(text(
+            'ALTER TABLE users ADD COLUMN membership_type_id INTEGER REFERENCES membership_types(id)'
+        ))
+        db.session.commit()
+    # Nombre de abono único por gimnasio, sin distinguir mayúsculas.
+    db.session.execute(text(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_membership_types_gym_name '
+        'ON membership_types (gym_settings_id, lower(name))'
+    ))
+    db.session.commit()
     if db.engine.dialect.name == 'postgresql':
         email_column = next((col for col in inspector.get_columns('users') if col['name'] == 'email'), None)
         if email_column and not email_column.get('nullable', True):
@@ -561,7 +599,22 @@ def normalize_user_class_credits(user):
     return credits
 
 
+def user_has_unlimited_classes(user, today=None):
+    """True si el socio tiene un abono libre (sin tope de clases) vigente hoy."""
+    if not user or not user.membership_type_id or user.plan_status != 'active':
+        return False
+    today = today or datetime.utcnow().date()
+    if user.plan_end_date and today > user.plan_end_date:
+        return False
+    if user.class_credits_from and today < user.class_credits_from:
+        return False
+    membership_type = db.session.get(MembershipType, user.membership_type_id)
+    return bool(membership_type and membership_type.class_credits is None)
+
+
 def consume_user_class_credit(user):
+    if user_has_unlimited_classes(user):
+        return True
     available = normalize_user_class_credits(user)
     if available <= 0:
         return False
@@ -570,6 +623,9 @@ def consume_user_class_credit(user):
 
 
 def refund_user_class_credit(user):
+    if user_has_unlimited_classes(user):
+        # Con abono libre la reserva no descontó nada: no hay crédito que devolver.
+        return int(user.class_credits or 0)
     normalize_user_class_credits(user)
     user.class_credits = max(int(user.class_credits or 0), 0) + 1
     return user.class_credits
@@ -820,6 +876,7 @@ def login():
             'plan_status': user.plan_status,
             'class_credits': current_credits,
             'class_credits_total': int(user.class_credits_total or current_credits),
+            'classes_unlimited': user_has_unlimited_classes(user),
             'role': user.role or 'cliente'
         }
     })
@@ -852,6 +909,7 @@ def get_current_user():
         'class_credits_total': int(user.class_credits_total or current_credits),
         'class_credits_from': user.class_credits_from.isoformat() if user.class_credits_from else None,
         'class_credits_until': user.class_credits_until.isoformat() if user.class_credits_until else None,
+        'classes_unlimited': user_has_unlimited_classes(user),
         'current_weight': user.current_weight,
         'target_weight': user.target_weight,
         'height': user.height,
@@ -2411,9 +2469,17 @@ def import_members():
             .filter(User.email.in_(emails)).all()
         }
 
+    # El texto de la columna "abono" se vincula al tipo de abono del gimnasio con ese nombre.
+    types_by_name = {
+        t.name.lower(): t for t in MembershipType.query.filter_by(gym_settings_id=gym_settings.id).all()
+    }
+
     results = []
     to_create = []
     for member in members:
+        plan_name = (member.data.get('plan') or '').strip()
+        if plan_name and types_by_name and plan_name.lower() not in types_by_name:
+            member.warnings.append(f'El abono "{plan_name}" no coincide con ningún tipo de abono: se guarda solo como texto.')
         status = 'error' if member.errors else 'create'
         messages = list(member.errors) + list(member.warnings)
         if status == 'create':
@@ -2449,6 +2515,7 @@ def import_members():
     if not dry_run and to_create:
         for member in to_create:
             data = member.data
+            membership_type = types_by_name.get((data.get('plan') or '').strip().lower())
             initials = (data['name'][:1] + (data.get('last_name') or data['name'][1:2])[:1]).upper() or 'U'
             db.session.add(User(
                 email=data.get('email'),
@@ -2465,11 +2532,13 @@ def import_members():
                 medical_certificate_until=data.get('medical_certificate_until'),
                 notes=data.get('notes'),
                 # null() explícito: con None SQLAlchemy aplicaría el default 'mensual' e inventaría un abono.
-                plan=data.get('plan') or null(),
+                plan=(membership_type.name if membership_type else data.get('plan')) or null(),
+                membership_type_id=membership_type.id if membership_type else None,
                 plan_end_date=data.get('plan_end_date'),
                 plan_status=data['plan_status'],
                 membership_start=data.get('membership_start'),
                 app_access_enabled=False,
+                **_imported_class_credits(membership_type, data),
             ))
         create_audit_log(
             'members_imported',
@@ -2496,6 +2565,26 @@ def import_members():
     })
 
 
+def _imported_class_credits(membership_type, data):
+    """Créditos para un socio importado con abono por cantidad de clases y período vigente.
+
+    No sabemos cuántas usó en el sistema anterior: se le cargan las del período completo.
+    """
+    end = data.get('plan_end_date')
+    today = datetime.utcnow().date()
+    if not membership_type or membership_type.class_credits is None or not end or end < today:
+        return {}
+    start = data.get('membership_start')
+    if not start or start > end:
+        start = today
+    return {
+        'class_credits': membership_type.class_credits,
+        'class_credits_total': membership_type.class_credits,
+        'class_credits_from': start,
+        'class_credits_until': end,
+    }
+
+
 def _get_member_for_admin(member_id):
     """Devuelve (admin, socio, None) o (None, None, respuesta_error). El socio debe ser del gimnasio del admin."""
     admin_user, forbidden = require_admin_or_403()
@@ -2515,6 +2604,8 @@ def _serialize_member_profile(member):
     def iso(value):
         return value.isoformat() if value else None
 
+    membership_type = db.session.get(MembershipType, member.membership_type_id) if member.membership_type_id else None
+
     return {
         'id': member.id,
         'name': member.name,
@@ -2532,6 +2623,11 @@ def _serialize_member_profile(member):
         'plan_end_date': iso(member.plan_end_date),
         'membership_start': iso(member.membership_start),
         'class_credits': int(member.class_credits or 0),
+        'class_credits_total': int(member.class_credits_total or 0),
+        'class_credits_until': iso(member.class_credits_until),
+        'classes_unlimited': user_has_unlimited_classes(member),
+        'membership_type': _serialize_membership_type(membership_type) if membership_type else None,
+        'suggested_start_date': renewal_start(member.plan_end_date, datetime.utcnow().date()).isoformat(),
         'app_access_enabled': member.app_access_enabled is not False,
         'created_at': iso(member.created_at),
     }
@@ -2618,6 +2714,228 @@ def set_member_password(member_id):
     create_audit_log('member_password_set_by_admin', 'user', entity_id=member.id, actor_user_id=admin_user.id)
     db.session.commit()
     return jsonify({'success': True, 'member': _serialize_member_profile(member)})
+
+
+def _serialize_membership_type(membership_type, members_count=None):
+    payload = {
+        'id': membership_type.id,
+        'name': membership_type.name,
+        'description': membership_type.description,
+        'price': float(membership_type.price or 0),
+        'duration_unit': membership_type.duration_unit,
+        'duration_count': membership_type.duration_count,
+        'class_credits': membership_type.class_credits,
+        'is_active': bool(membership_type.is_active),
+    }
+    if members_count is not None:
+        payload['members_count'] = members_count
+    return payload
+
+
+def _membership_type_validation_error(field_errors):
+    return jsonify({
+        'success': False,
+        'error': 'Revisá los datos marcados',
+        'code': 'validation_error',
+        'fields': field_errors,
+        'correlation_id': getattr(g, 'correlation_id', None),
+    }), 400
+
+
+def _membership_type_name_taken(gym_settings_id, name, exclude_id=None):
+    query = MembershipType.query.filter(
+        MembershipType.gym_settings_id == gym_settings_id,
+        db.func.lower(MembershipType.name) == name.lower(),
+    )
+    if exclude_id:
+        query = query.filter(MembershipType.id != exclude_id)
+    return query.first() is not None
+
+
+def _get_membership_type_for_admin(type_id):
+    """Devuelve (admin, gym, tipo, None) o (None, None, None, error). 404 si es de otro gimnasio."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return None, None, None, forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    membership_type = db.session.get(MembershipType, type_id)
+    if not membership_type or membership_type.gym_settings_id != gym.id:
+        return None, None, None, build_error_response('Tipo de abono no encontrado', 404, 'not_found')
+    return admin_user, gym, membership_type, None
+
+
+@app.route('/api/v1/admin/membership-types', methods=['GET'])
+@jwt_required()
+def list_membership_types():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    counts = dict(
+        db.session.query(User.membership_type_id, db.func.count(User.id))
+        .filter(User.gym_settings_id == gym.id, User.membership_type_id.isnot(None))
+        .group_by(User.membership_type_id).all()
+    )
+    types = (MembershipType.query.filter_by(gym_settings_id=gym.id)
+             .order_by(MembershipType.is_active.desc(), MembershipType.name.asc()).all())
+    return jsonify({
+        'success': True,
+        'membership_types': [_serialize_membership_type(t, counts.get(t.id, 0)) for t in types],
+    })
+
+
+@app.route('/api/v1/admin/membership-types', methods=['POST'])
+@jwt_required()
+def create_membership_type():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    endpoint = '/api/v1/admin/membership-types'
+    replay, idempotency_key = replay_idempotent_response(endpoint, admin_user.id)
+    if replay:
+        return replay
+    gym = get_gym_settings_for_user(admin_user)
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return build_error_response('Datos inválidos', 400, 'validation_error')
+    values, field_errors = validate_membership_type(data)
+    if not field_errors and _membership_type_name_taken(gym.id, values['name']):
+        field_errors['name'] = 'Ya existe un abono con ese nombre.'
+    if field_errors:
+        return _membership_type_validation_error(field_errors)
+
+    membership_type = MembershipType(gym_settings_id=gym.id, **values)
+    db.session.add(membership_type)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        return _membership_type_validation_error({'name': 'Ya existe un abono con ese nombre.'})
+    create_audit_log('membership_type_created', 'membership_type', entity_id=membership_type.id,
+                     actor_user_id=admin_user.id, detail=f'name={membership_type.name}')
+    payload = {'success': True, 'membership_type': _serialize_membership_type(membership_type, 0)}
+    store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 201)
+    db.session.commit()
+    return jsonify(payload), 201
+
+
+@app.route('/api/v1/admin/membership-types/<int:type_id>', methods=['PATCH'])
+@jwt_required()
+def update_membership_type(type_id):
+    admin_user, gym, membership_type, error = _get_membership_type_for_admin(type_id)
+    if error:
+        return error
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return build_error_response('No hay cambios para guardar', 400, 'validation_error')
+
+    values, field_errors = validate_membership_type(data, partial=True)
+    if not field_errors and ('duration_unit' in values or 'duration_count' in values):
+        duration_error = validate_duration_limit(
+            values.get('duration_unit', membership_type.duration_unit),
+            values.get('duration_count', membership_type.duration_count),
+        )
+        if duration_error:
+            field_errors['duration_count'] = duration_error
+    if not field_errors and 'name' in values and _membership_type_name_taken(gym.id, values['name'], membership_type.id):
+        field_errors['name'] = 'Ya existe un abono con ese nombre.'
+    if field_errors:
+        return _membership_type_validation_error(field_errors)
+
+    changed_fields = [key for key, value in values.items() if getattr(membership_type, key) != value]
+    for key in changed_fields:
+        setattr(membership_type, key, values[key])
+    if 'name' in changed_fields:
+        # Los socios con este abono muestran el nombre nuevo.
+        User.query.filter_by(membership_type_id=membership_type.id).update(
+            {User.plan: membership_type.name}, synchronize_session=False)
+
+    if changed_fields:
+        # Los cambios de precio, duración o clases rigen para las próximas asignaciones;
+        # los períodos ya asignados conservan sus fechas y créditos.
+        create_audit_log('membership_type_updated', 'membership_type', entity_id=membership_type.id,
+                         actor_user_id=admin_user.id, detail='fields=' + ','.join(sorted(changed_fields)))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return _membership_type_validation_error({'name': 'Ya existe un abono con ese nombre.'})
+
+    members_count = User.query.filter_by(membership_type_id=membership_type.id).count()
+    return jsonify({
+        'success': True,
+        'changed_fields': changed_fields,
+        'membership_type': _serialize_membership_type(membership_type, members_count),
+    })
+
+
+@app.route('/api/v1/admin/membership-types/<int:type_id>', methods=['DELETE'])
+@jwt_required()
+def delete_membership_type(type_id):
+    admin_user, _gym, membership_type, error = _get_membership_type_for_admin(type_id)
+    if error:
+        return error
+    members_count = User.query.filter_by(membership_type_id=membership_type.id).count()
+    if members_count:
+        return build_error_response(
+            f'Hay {members_count} socio(s) con este abono: desactivalo en vez de eliminarlo', 409, 'conflict')
+    create_audit_log('membership_type_deleted', 'membership_type', entity_id=membership_type.id,
+                     actor_user_id=admin_user.id, detail=f'name={membership_type.name}')
+    db.session.delete(membership_type)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/membership', methods=['POST'])
+@jwt_required()
+def assign_member_membership(member_id):
+    """Asigna o renueva el abono de un socio: fija período, estado y créditos de clase."""
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    endpoint = f'/api/v1/admin/members/{member_id}/membership'
+    replay, idempotency_key = replay_idempotent_response(endpoint, admin_user.id)
+    if replay:
+        return replay
+
+    data = request.get_json(silent=True) or {}
+    try:
+        type_id = int(data.get('membership_type_id'))
+    except (TypeError, ValueError):
+        return build_error_response('Elegí un tipo de abono', 400, 'validation_error')
+    membership_type = db.session.get(MembershipType, type_id)
+    if not membership_type or membership_type.gym_settings_id != member.gym_settings_id:
+        return build_error_response('Tipo de abono no encontrado', 404, 'not_found')
+    if not membership_type.is_active:
+        return build_error_response('Ese abono está desactivado', 400, 'validation_error')
+
+    today = datetime.utcnow().date()
+    start, start_error = parse_start_date(data.get('start_date'), today)
+    if start_error:
+        return build_error_response(start_error, 400, 'validation_error')
+    end = period_end(start, membership_type.duration_unit, membership_type.duration_count)
+
+    member.membership_type_id = membership_type.id
+    member.plan = membership_type.name
+    member.plan_end_date = end
+    # Asignar un abono descongela: es un período nuevo.
+    member.plan_status = 'inactive' if end < today else 'active'
+    if not member.membership_start:
+        member.membership_start = start
+    # Libre: sin créditos (reservar no los consume). Con tope: el cupo del período.
+    credits = membership_type.class_credits or 0
+    member.class_credits = credits
+    member.class_credits_total = credits
+    member.class_credits_from = start
+    member.class_credits_until = end
+
+    create_audit_log('member_membership_assigned', 'user', entity_id=member.id, actor_user_id=admin_user.id,
+                     detail=f'membership_type_id={membership_type.id};start={start.isoformat()};end={end.isoformat()}')
+    payload = {'success': True, 'member': _serialize_member_profile(member)}
+    store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 200)
+    db.session.commit()
+    return jsonify(payload)
 
 
 @app.route('/api/admin/dashboard', methods=['GET'])

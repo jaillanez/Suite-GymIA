@@ -676,6 +676,9 @@ Actuá como arquitecto y desarrollador senior de una plataforma fitness enterpri
 
 ## Changelog Reciente
 
+- 2026-12-08: Tipos de abono por gimnasio (`membership_types`): nombre, precio, duración en días/semanas/meses y clases por período (vacío = libre). Sección admin «Abonos» y endpoints `GET/POST /api/v1/admin/membership-types`, `PATCH/DELETE /api/v1/admin/membership-types/<id>` (no se elimina un tipo con socios: se desactiva). La ficha asigna o renueva con `POST /api/v1/admin/members/<id>/membership`, que fija período (inclusivo), estado y créditos. Con abono libre vigente, reservar no consume créditos (`user_has_unlimited_classes`). La importación vincula la columna «abono» al tipo con ese nombre. `/api/plans` y la preferencia de MercadoPago siguen con los planes fijos hasta la etapa de cobros.
+- 2026-12-08: Ficha del socio para el admin (`GET/PATCH /api/v1/admin/members/<id>`, `POST .../password`): datos personales, certificado médico, notas y acceso a la app (`users.app_access_enabled`). `require_admin_or_403()` exige gimnasio configurado; socios de otro gimnasio devuelven 404.
+- 2026-12-08: Importación de socios desde Excel/CSV con mapeo de columnas y vista previa (`POST /api/v1/admin/members/import/preview` y `/import`).
 - 2026-03-30: Se establece workflow local-first: cambios en local y despliegues periódicos al servidor.
 - 2026-03-30: Turnos reforzados: edición/eliminación de clases en admin, eliminación forzada con limpieza de reservas asociadas y cálculo de cupos/waitlist incluyendo reservas públicas.
 - 2026-03-30: Turnos de socio unificados: `/api/schedules` ahora consolida `Schedule` legacy + `ClassBooking` + `PublicClassBooking` sin duplicados por sesión.

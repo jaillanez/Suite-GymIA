@@ -4,6 +4,7 @@ import { createGymSidebarHandlers } from '../../core/tenant/gym-sidebar.js';
 import { createUserContextHandlers } from '../../core/auth/user-context.js';
 import { createGymiaChatHandlers } from '../../engagement/gymia-chat/chat-service.js';
 import { createAdminPanelsHandlers } from '../../admin/management/admin-panels.js';
+import { createMembershipTypesHandlers } from '../../admin/management/membership-types.js';
 import { createTrainingSectionHandlers } from '../member/training-sections.js';
 import { createProfileSectionHandlers } from '../../core/profile/profile-section.js';
 import { createBillingSectionHandlers } from '../../billing/member/billing-section.js';
@@ -29,6 +30,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminInvoices,
         loadAdminSchedules,
     } = createAdminPanelsHandlers({ apiCall, formatDate, navigate: navigateTo });
+    const { loadMembershipTypes } = createMembershipTypesHandlers({ apiCall });
 
     const {
         loadDashboard,
@@ -73,6 +75,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadFacturacion,
         loadAdminDashboard,
         loadAdminUsers,
+        loadMembershipTypes,
         loadAdminInvoices,
         loadAdminSchedules,
         loadGymConfig,
@@ -98,7 +101,7 @@ export function initMemberDashboardPage({ eventBus }) {
         const params = new URLSearchParams(window.location.search);
         const requestedPage = params.get('page');
         const allowedPagesByRole = {
-            admin: new Set(['admin-dashboard', 'admin-users', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
+            admin: new Set(['admin-dashboard', 'admin-users', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
             cliente: new Set(['dashboard', 'gymia', 'turnos', 'perfil', 'rutinas', 'progreso', 'facturacion', 'acceso']),
         };
         const allowedPages = allowedPagesByRole[role] || allowedPagesByRole.cliente;

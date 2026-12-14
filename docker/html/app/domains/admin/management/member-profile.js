@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { describeClasses, describeDuration, formatIsoDate, formatPrice, newIdempotencyKey, periodEnd } from "./membership-types.js";
 
 const INPUT = "width:100%; padding:9px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font:inherit; font-size:13px;";
 const BTN_PRIMARY = "padding:9px 14px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer; font-weight:600;";
@@ -27,7 +28,6 @@ const FIELDS = [
   { key: "birth_date", label: "Fecha de nacimiento", type: "date" },
   { key: "medical_certificate_until", label: "Vencimiento certificado médico", type: "date" },
   { key: "membership_start", label: "Fecha de alta", type: "date" },
-  { key: "plan", label: "Abono", type: "text" },
   { key: "plan_end_date", label: "Vencimiento del abono", type: "date" },
   { key: "notes", label: "Notas", type: "textarea", full: true },
 ];
@@ -43,6 +43,7 @@ function badge({ text, color, bg }) {
  */
 export function createMemberProfileHandlers({ apiCall, onSaved }) {
   let dialog = null;
+  let membershipTypes = [];
 
   function ensureDialog() {
     if (dialog) return dialog;
@@ -64,7 +65,11 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     box.innerHTML = `<div style="padding:24px;">Cargando ficha...</div>`;
     if (!box.open) box.showModal();
 
-    const response = await apiCall(`/v1/admin/members/${encodeURIComponent(memberId)}`);
+    const [response, typesResponse] = await Promise.all([
+      apiCall(`/v1/admin/members/${encodeURIComponent(memberId)}`),
+      apiCall("/v1/admin/membership-types"),
+    ]);
+    membershipTypes = (typesResponse?.membership_types || []).filter((t) => t.is_active);
     if (!response?.member) {
       box.innerHTML = `
         <div style="padding:24px;">
@@ -129,6 +134,8 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
           </div>
         </form>
 
+        ${renderMembership(member)}
+
         <form data-role="password-form" style="${SECTION}">
           <h4 style="font-size:14px;">Acceso a la app</h4>
           <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">${accessText}</p>
@@ -149,7 +156,114 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     box.querySelectorAll('[data-action="close"]').forEach((button) => button.addEventListener("click", () => box.close()));
     bindProfileForm(member);
     bindPasswordForm(member);
+    bindMembershipForm(member);
     box.querySelector("#member-field-name")?.focus();
+  }
+
+  function renderMembership(member) {
+    const current = member.membership_type;
+    const classes = member.classes_unlimited
+      ? "Clases libres"
+      : current || member.class_credits_total
+        ? `${escapeHtml(member.class_credits)} de ${escapeHtml(member.class_credits_total)} clases disponibles`
+        : "";
+    const summary = current
+      ? `<strong>${escapeHtml(current.name)}</strong> · vence ${escapeHtml(formatIsoDate(member.plan_end_date))}${classes ? ` · ${classes}` : ""}`
+      : member.plan
+        ? `<strong>${escapeHtml(member.plan)}</strong> (cargado como texto, sin tipo de abono) · vence ${escapeHtml(formatIsoDate(member.plan_end_date))}`
+        : "Sin abono asignado.";
+
+    if (!membershipTypes.length) {
+      return `
+        <section style="${SECTION}">
+          <h4 style="font-size:14px;">Abono</h4>
+          <p style="font-size:13px; margin-top:6px;">${summary}</p>
+          <p style="font-size:12px; color:var(--text-muted); margin-top:6px;">Para asignar abonos, primero creá los tipos de abono en la sección «Abonos».</p>
+        </section>`;
+    }
+
+    const selectedId = current && membershipTypes.some((t) => t.id === current.id) ? current.id : membershipTypes[0].id;
+    const options = membershipTypes
+      .map((t) => `<option value="${t.id}" ${t.id === selectedId ? "selected" : ""}>${escapeHtml(
+        `${t.name} — ${describeDuration(t.duration_unit, t.duration_count)} · ${describeClasses(t.class_credits)} · ${formatPrice(t.price)}`,
+      )}</option>`)
+      .join("");
+
+    return `
+      <form data-role="membership-form" style="${SECTION}">
+        <h4 style="font-size:14px;">Abono</h4>
+        <p style="font-size:13px; margin-top:6px;">${summary}</p>
+        <div style="display:grid; grid-template-columns:minmax(220px, 2fr) minmax(150px, 1fr); gap:12px; margin-top:12px;">
+          <div>
+            <label for="member-membership-type" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Tipo de abono</label>
+            <select id="member-membership-type" name="membership_type_id" style="${INPUT}">${options}</select>
+          </div>
+          <div>
+            <label for="member-membership-start" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Desde</label>
+            <input id="member-membership-start" name="start_date" type="date" required value="${escapeHtml(member.suggested_start_date || "")}" style="${INPUT}">
+          </div>
+        </div>
+        <div style="display:flex; gap:12px; align-items:center; justify-content:space-between; margin-top:12px; flex-wrap:wrap;">
+          <span data-role="membership-preview" style="font-size:12px; color:var(--text-muted);"></span>
+          <button type="submit" style="${BTN_PRIMARY}">${current ? "Asignar / renovar" : "Asignar abono"}</button>
+        </div>
+        <div data-role="membership-message" role="status" aria-live="polite" style="font-size:13px; margin-top:8px;"></div>
+      </form>`;
+  }
+
+  function bindMembershipForm(member) {
+    const form = dialog.querySelector('[data-role="membership-form"]');
+    if (!form) return;
+    const preview = form.querySelector('[data-role="membership-preview"]');
+    const message = form.querySelector('[data-role="membership-message"]');
+
+    function updatePreview() {
+      const type = membershipTypes.find((t) => t.id === Number(form.elements.membership_type_id.value));
+      const start = form.elements.start_date.value;
+      if (!type || !start) {
+        preview.textContent = "";
+        return;
+      }
+      const credits = type.class_credits ? ` con ${describeClasses(type.class_credits)}` : " con clases libres";
+      preview.textContent = `Cubre del ${formatIsoDate(start)} al ${formatIsoDate(periodEnd(start, type.duration_unit, type.duration_count))}${credits}. Reemplaza el período y los créditos actuales.`;
+    }
+    form.elements.membership_type_id.addEventListener("change", updatePreview);
+    form.elements.start_date.addEventListener("input", updatePreview);
+    updatePreview();
+
+    // La clave se fija al abrir el formulario: un doble envío no asigna dos veces.
+    const idempotencyKey = newIdempotencyKey();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!form.elements.start_date.value) {
+        message.style.color = "var(--danger)";
+        message.textContent = "Elegí la fecha de inicio.";
+        return;
+      }
+      const submit = form.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      const response = await apiCall(`/v1/admin/members/${encodeURIComponent(member.id)}/membership`, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          membership_type_id: Number(form.elements.membership_type_id.value),
+          start_date: form.elements.start_date.value,
+        }),
+      });
+      submit.disabled = false;
+      if (!response?.member) {
+        message.style.color = "var(--danger)";
+        message.textContent = response?.error || "No se pudo asignar el abono.";
+        return;
+      }
+      render(response.member);
+      const newMessage = dialog.querySelector('[data-role="membership-message"]');
+      if (newMessage) {
+        newMessage.style.color = "var(--success)";
+        newMessage.textContent = `Abono asignado: vence el ${formatIsoDate(response.member.plan_end_date)}.`;
+      }
+      onSaved?.();
+    });
   }
 
   function bindProfileForm(member) {

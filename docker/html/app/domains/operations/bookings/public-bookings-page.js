@@ -366,10 +366,14 @@ async function updateSessionPanel() {
   const availableCredits = Number(user.class_credits ?? 0);
   const totalCredits = Number(user.class_credits_total ?? availableCredits);
   if (credits) {
-    credits.textContent = `Cantidad de clases  ${availableCredits}/${totalCredits}`;
+    credits.textContent = user.classes_unlimited
+      ? "Cantidad de clases  Libre"
+      : `Cantidad de clases  ${availableCredits}/${totalCredits}`;
   }
   if (expiry) {
-    expiry.textContent = `Vencimiento  ${user.class_credits_until ? new Date(user.class_credits_until).toLocaleDateString("es-AR") : "-"}`;
+    // "aaaa-mm-dd" con new Date() se interpreta en UTC y en Argentina mostraría el día anterior.
+    const until = user.class_credits_until ? user.class_credits_until.split("-").reverse().join("/") : "-";
+    expiry.textContent = `Vencimiento  ${until}`;
   }
   loginButton.style.display = "none";
   logoutButton.style.display = "inline-flex";
