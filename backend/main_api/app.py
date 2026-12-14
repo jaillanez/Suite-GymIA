@@ -6,7 +6,7 @@ import json
 import requests
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
-from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity, verify_jwt_in_request
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 from dotenv import load_dotenv
@@ -34,6 +34,7 @@ from member_import import (
     ImportFileError,
     build_member_rows,
     fields_spec,
+    normalize_header,
     preview_cell_text,
     read_table,
     suggest_mapping,
@@ -238,6 +239,7 @@ class User(db.Model):
     app_access_enabled = db.Column(db.Boolean, default=True)
     # Tipo de abono asignado; `plan` guarda su nombre para las pantallas que solo muestran texto.
     membership_type_id = db.Column(db.Integer, db.ForeignKey('membership_types.id'), nullable=True)
+    branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
     role = db.Column(db.String(20), default='cliente')
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -255,9 +257,22 @@ class GymSettings(db.Model):
     primary_color = db.Column(db.String(7), default='#1a5f66')
     secondary_color = db.Column(db.String(7), default='#e68a00')
     cancel_without_penalty_hours = db.Column(db.Integer, default=1)
+    # False: cada alumno ve y reserva solo en su sucursal.
+    members_can_use_all_branches = db.Column(db.Boolean, default=False)
     admin_id = db.Column(db.Integer, db.ForeignKey('users.id'))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Branch(db.Model):
+    """Sucursal de un gimnasio. Un gimnasio sin sucursales funciona como siempre."""
+    __tablename__ = 'branches'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    name = db.Column(db.String(60), nullable=False)
+    address = db.Column(db.String(255))
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class MembershipType(db.Model):
@@ -395,6 +410,7 @@ class ClassSession(db.Model):
     recurrence_id = db.Column(db.Integer, db.ForeignKey('class_recurrence_rules.id'), nullable=True)
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
+    branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -409,6 +425,7 @@ class ClassRecurrenceRule(db.Model):
     anchor_starts_at = db.Column(db.DateTime, nullable=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -519,6 +536,17 @@ def ensure_schema_updates():
             'ALTER TABLE users ADD COLUMN membership_type_id INTEGER REFERENCES membership_types(id)'
         ))
         db.session.commit()
+    if 'members_can_use_all_branches' not in {col['name'] for col in inspector.get_columns('gym_settings')}:
+        db.session.execute(text('ALTER TABLE gym_settings ADD COLUMN members_can_use_all_branches BOOLEAN DEFAULT FALSE'))
+        db.session.commit()
+    for branch_table in ('users', 'class_sessions', 'class_recurrence_rules'):
+        if 'branch_id' not in {col['name'] for col in inspector.get_columns(branch_table)}:
+            db.session.execute(text(f'ALTER TABLE {branch_table} ADD COLUMN branch_id INTEGER REFERENCES branches(id)'))
+            db.session.commit()
+    db.session.execute(text(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_branches_gym_name ON branches (gym_settings_id, lower(name)) WHERE is_active'
+    ))
+    db.session.commit()
     for booking_table in ('class_bookings', 'public_class_bookings'):
         if 'credit_source' not in {col['name'] for col in inspector.get_columns(booking_table)}:
             db.session.execute(text(f'ALTER TABLE {booking_table} ADD COLUMN credit_source VARCHAR(30)'))
@@ -779,6 +807,41 @@ def refund_user_class_credit(user, class_date, source=None):
     user.class_credits = max(int(user.class_credits or 0), 0) + 1
 
 
+def active_branches(gym_settings_id):
+    return Branch.query.filter_by(gym_settings_id=gym_settings_id, is_active=True).order_by(Branch.name.asc()).all()
+
+
+def resolve_branch_id(gym_settings_id, raw_value):
+    """Valida la sucursal elegida. Devuelve (id, error); si el gimnasio tiene sucursales es obligatoria."""
+    branches = active_branches(gym_settings_id)
+    if raw_value in (None, ''):
+        return None, 'Elegí la sucursal' if branches else None
+    branch = next((b for b in branches if str(b.id) == str(raw_value)), None)
+    return (branch.id, None) if branch else (None, 'Sucursal inválida')
+
+
+def visible_branch_filter(user, gym_settings):
+    """Condición SQL con las clases que le corresponden a un alumno, o None si puede ver todas."""
+    if not gym_settings or gym_settings.members_can_use_all_branches or not active_branches(gym_settings.id):
+        return None
+    # Las clases sin sucursal (cargadas antes de crear las sucursales) son comunes a todos.
+    if not user.branch_id:
+        return ClassSession.branch_id.is_(None)
+    return db.or_(ClassSession.branch_id.is_(None), ClassSession.branch_id == user.branch_id)
+
+
+def get_branch_error(user, session):
+    """Motivo por el que el alumno no puede usar la sucursal de esa clase, o None."""
+    if not session or not session.branch_id or session.branch_id == user.branch_id:
+        return None
+    settings = db.session.get(GymSettings, session.gym_settings_id) if session.gym_settings_id else None
+    if settings and settings.members_can_use_all_branches:
+        return None
+    if not user.branch_id:
+        return 'Todavía no tenés sucursal asignada: pedísela al gimnasio para poder reservar.'
+    return 'Esa clase es de otra sucursal.'
+
+
 def lock_for_booking(model, row_id):
     """Relee la fila bloqueándola: dos reservas simultáneas no pueden usar el mismo lugar o crédito."""
     return model.query.filter_by(id=row_id).populate_existing().with_for_update().first()
@@ -826,7 +889,7 @@ def promote_next_waitlist_for_session(session_id):
         else:
             user_id = db.session.query(User.id).filter(User.email == booking.client_email).scalar()
         user = lock_for_booking(User, user_id) if user_id else None
-        if not user:
+        if not user or get_branch_error(user, session):
             continue
         error, source = consume_user_class_credit(user, session.starts_at.date())
         if error:
@@ -885,6 +948,7 @@ def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
                     recurrence_id=rule.id,
                     created_by=rule.created_by,
                     gym_settings_id=rule.gym_settings_id,
+                    branch_id=rule.branch_id,
                 ))
             next_dt = next_dt + timedelta(days=7)
 
@@ -1389,6 +1453,7 @@ def get_schedules():
 
     now_local = local_now()
     history_since_local = now_local - timedelta(days=180)
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=user.gym_settings_id)}
 
     schedules = []
 
@@ -1443,6 +1508,7 @@ def get_schedules():
             'segment': segment,
             'source': 'member_booking',
             '_key': f'session:{session.id}',
+            'branch_name': branch_names.get(session.branch_id),
             '_priority': rank,
         })
 
@@ -1472,6 +1538,7 @@ def get_schedules():
             'segment': segment,
             'source': 'public_booking',
             '_key': f'session:{session.id}',
+            'branch_name': branch_names.get(session.branch_id),
             '_priority': rank,
         })
 
@@ -1499,6 +1566,7 @@ def get_schedules():
             'status': item.get('status'),
             'segment': item.get('segment'),
             'source': item.get('source'),
+            'branch_name': item.get('branch_name'),
         }
 
     return jsonify({
@@ -1613,6 +1681,9 @@ def create_class_session():
 
     if not isinstance(capacity, int) or capacity <= 0:
         return build_error_response('Capacidad inválida', 400, 'validation_error')
+    branch_id, branch_error = resolve_branch_id(gym_settings.id, data.get('branch_id'))
+    if branch_error:
+        return build_error_response(branch_error, 400, 'validation_error')
 
     recurrence_rule = None
     if repeat_weekly:
@@ -1622,6 +1693,7 @@ def create_class_session():
             instructor=data.get('instructor'),
             room=data.get('room'),
             capacity=capacity,
+            branch_id=branch_id,
             anchor_starts_at=starts_at,
             is_active=bool(is_active),
             created_by=user.id,
@@ -1639,6 +1711,7 @@ def create_class_session():
         recurrence_id=recurrence_rule.id if recurrence_rule else None,
         created_by=user.id,
         gym_settings_id=gym_settings.id,
+        branch_id=branch_id,
     )
     db.session.add(session)
     db.session.commit()
@@ -1687,7 +1760,13 @@ def list_class_sessions():
     if gym_settings:
         query = query.filter(ClassSession.gym_settings_id == gym_settings.id)
 
+    if user and user.role != 'admin':
+        branch_filter = visible_branch_filter(user, gym_settings)
+        if branch_filter is not None:
+            query = query.filter(branch_filter)
+
     sessions = query.order_by(ClassSession.starts_at).limit(limit).all()
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)} if gym_settings else {}
 
     payload = []
     for session in sessions:
@@ -1701,6 +1780,8 @@ def list_class_sessions():
             'instructor': session.instructor,
             'starts_at': session.starts_at.isoformat(),
             'room': session.room,
+            'branch_id': session.branch_id,
+            'branch_name': branch_names.get(session.branch_id),
             'capacity': session.capacity,
             'is_active': bool(getattr(session, 'is_active', True)),
             'recurrence_id': session.recurrence_id,
@@ -1759,6 +1840,20 @@ def update_class_session(session_id):
         if capacity < total_confirmed:
             return build_error_response('La capacidad no puede ser menor a las reservas confirmadas actuales', 400, 'validation_error')
 
+    branch_id = session.branch_id
+    if 'branch_id' in data:
+        branch_id, branch_error = resolve_branch_id(gym_settings.id, data.get('branch_id'))
+        if branch_error:
+            return build_error_response(branch_error, 400, 'validation_error')
+        if session.branch_id and branch_id != session.branch_id:
+            affected = [session.id]
+            if session.recurrence_id:
+                affected = [row.id for row in ClassSession.query.with_entities(ClassSession.id).filter(
+                    ClassSession.recurrence_id == session.recurrence_id, ClassSession.starts_at >= session.starts_at)]
+            if any(model.query.filter(model.session_id.in_(affected)).first() for model in (ClassBooking, PublicClassBooking)):
+                return build_error_response('La clase tiene reservas: no se puede pasar a otra sucursal', 409, 'conflict')
+
+    session.branch_id = branch_id
     session.class_type = data.get('class_type')
     session.instructor = data.get('instructor')
     session.starts_at = starts_at
@@ -1775,6 +1870,7 @@ def update_class_session(session_id):
             rule.class_type = session.class_type
             rule.instructor = session.instructor
             rule.room = session.room
+            rule.branch_id = session.branch_id
             rule.capacity = session.capacity
             rule.is_active = bool(session.is_active)
 
@@ -1785,6 +1881,7 @@ def update_class_session(session_id):
             'class_type': session.class_type,
             'instructor': session.instructor,
             'room': session.room,
+            'branch_id': session.branch_id,
             'capacity': session.capacity,
             'is_active': bool(session.is_active),
         }, synchronize_session=False)
@@ -1898,7 +1995,7 @@ def book_class_session_v1(session_id):
 
     user = lock_for_booking(User, user.id)
     class_date = session.starts_at.date()
-    rule_error = get_booking_error(user, class_date)
+    rule_error = get_branch_error(user, session) or get_booking_error(user, class_date)
     if rule_error:
         return build_error_response(rule_error, 400, 'validation_error')
     if confirmed_bookings_count(session_id) < session.capacity:
@@ -2251,6 +2348,7 @@ def get_all_users():
     db.session.commit()
 
     gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
     return jsonify({
         'users': [{
             'id': u.id,
@@ -2259,6 +2357,8 @@ def get_all_users():
             'email': u.email,
             'dni': u.dni,
             'phone': u.phone,
+            'branch_id': u.branch_id,
+            'branch_name': branch_names.get(u.branch_id),
             'app_access_enabled': u.app_access_enabled is not False,
             'plan': u.plan,
             'plan_status': u.plan_status,
@@ -2308,40 +2408,43 @@ def create_user_as_admin():
         return forbidden
 
     data = request.json or {}
-    name = (data.get('name') or '').strip()
-    last_name = (data.get('last_name') or '').strip()
-    email = (data.get('email') or '').strip().lower()
-    password = data.get('password') or ''
-    gym_settings_id = data.get('gym_settings_id')
-
-    if not name or not email or not password or not gym_settings_id:
-        return build_error_response('Faltan campos obligatorios', 400, 'validation_error')
-
-    try:
-        gym_settings_id = int(gym_settings_id)
-    except (TypeError, ValueError):
-        return build_error_response('Gimnasio inválido', 400, 'validation_error')
-
-    if User.query.filter_by(email=email).first():
-        return build_error_response('El email ya está registrado', 400, 'validation_error')
-
-    gym_settings = GymSettings.query.get(gym_settings_id)
-    if not gym_settings:
-        return build_error_response('Gimnasio no encontrado', 404, 'not_found')
-
-    admin_gym = get_gym_settings_for_user(admin_user)
-    if admin_gym and gym_settings.id != admin_gym.id:
+    gym_settings = get_gym_settings_for_user(admin_user)
+    if data.get('gym_settings_id') not in (None, '') and str(data['gym_settings_id']) != str(gym_settings.id):
         return build_error_response('No podés crear usuarios en otro gimnasio', 403, 'forbidden')
+
+    # Email y contraseña son opcionales: sin ellos el alumno queda cargado pero sin acceso a la app.
+    password = data.get('password') or ''
+    profile, field_errors = validate_member_update({
+        key: data.get(key) for key in ('name', 'last_name', 'email', 'dni', 'phone', 'birth_date')})
+    branch_id, branch_error = resolve_branch_id(gym_settings.id, data.get('branch_id'))
+    if branch_error:
+        field_errors['branch_id'] = branch_error
+    if password and not field_errors.get('email') and not profile.get('email'):
+        field_errors['email'] = 'Para darle una contraseña hace falta el email.'
+    password_error = validate_new_password(password) if password else None
+    if password_error:
+        field_errors['password'] = password_error
+    if profile.get('email') and User.query.filter_by(email=profile['email']).first():
+        field_errors['email'] = 'El email ya está registrado'
+    if profile.get('dni') and User.query.filter_by(gym_settings_id=gym_settings.id, dni=profile['dni']).first():
+        field_errors['dni'] = 'Ya hay otro socio con ese DNI en el gimnasio.'
+    if field_errors:
+        return build_error_response(' '.join(field_errors.values()), 400, 'validation_error')
+    name, email = profile['name'], profile['email']
 
     initials = ''.join([n[0] for n in name.split()])[:2].upper() or 'U'
     user = User(
-        email=email,
-        password=bcrypt.generate_password_hash(password).decode('utf-8'),
-        name=name,
-        last_name=last_name,
+        **profile,
+        # Sin contraseña asignada se guarda una aleatoria que nadie conoce.
+        password=bcrypt.generate_password_hash(password or secrets.token_urlsafe(32)).decode('utf-8'),
         avatar_initials=initials,
         role='cliente',
         gym_settings_id=gym_settings.id,
+        branch_id=branch_id,
+        app_access_enabled=bool(password),
+        # Todavía sin abono: con None se aplicaría el default 'mensual'.
+        plan=null(),
+        plan_status='inactive',
     )
 
     db.session.add(user)
@@ -2349,9 +2452,13 @@ def create_user_as_admin():
         'admin_user_created',
         'user',
         actor_user_id=admin_user.id,
-        detail=f'user_email={email};gym_settings_id={gym_settings.id}'
+        detail=f'user_email={email};gym_settings_id={gym_settings.id};branch_id={branch_id}'
     )
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return build_error_response('El email o DNI ya está en uso por otro socio', 409, 'conflict')
 
     return jsonify({
         'success': True,
@@ -2598,9 +2705,16 @@ def import_members():
         t.name.lower(): t for t in MembershipType.query.filter_by(gym_settings_id=gym_settings.id).all()
     }
 
+    branches_by_name = {normalize_header(b.name): b for b in active_branches(gym_settings.id)}
+
     results = []
     to_create = []
     for member in members:
+        branch_name = member.data.get('branch')
+        if branches_by_name and normalize_header(branch_name) not in branches_by_name:
+            member.warnings.append(
+                f'La sucursal "{branch_name}" no existe: queda sin sucursal y no podrá reservar.' if branch_name
+                else 'Sin sucursal: no podrá reservar hasta que se la asignes.')
         plan_name = (member.data.get('plan') or '').strip()
         if plan_name and types_by_name and plan_name.lower() not in types_by_name:
             member.warnings.append(f'El abono "{plan_name}" no coincide con ningún tipo de abono: se guarda solo como texto.')
@@ -2640,6 +2754,7 @@ def import_members():
         for member in to_create:
             data = member.data
             membership_type = types_by_name.get((data.get('plan') or '').strip().lower())
+            branch = branches_by_name.get(normalize_header(data.get('branch')))
             initials = (data['name'][:1] + (data.get('last_name') or data['name'][1:2])[:1]).upper() or 'U'
             db.session.add(User(
                 email=data.get('email'),
@@ -2662,6 +2777,7 @@ def import_members():
                 plan_status=data['plan_status'],
                 membership_start=data.get('membership_start'),
                 app_access_enabled=False,
+                branch_id=branch.id if branch else None,
                 **_imported_class_credits(membership_type, data),
             ))
         create_audit_log(
@@ -2738,6 +2854,7 @@ def _serialize_member_profile(member):
         'email': member.email,
         'dni': member.dni,
         'phone': member.phone,
+        'branch_id': member.branch_id,
         'birth_date': iso(member.birth_date),
         'age': age_on(member.birth_date),
         'medical_certificate_until': iso(member.medical_certificate_until),
@@ -2789,7 +2906,13 @@ def update_member_profile(member_id):
     if not isinstance(data, dict) or not data:
         return build_error_response('No hay cambios para guardar', 400, 'validation_error')
 
+    branch_given = 'branch_id' in data
+    branch_raw = data.pop('branch_id', None)
     changes, field_errors = validate_member_update(data)
+    if branch_given:
+        changes['branch_id'], branch_error = resolve_branch_id(member.gym_settings_id, branch_raw)
+        if branch_error:
+            field_errors['branch_id'] = branch_error
     if not field_errors and changes.get('email') and changes['email'] != member.email:
         if User.query.filter(User.email == changes['email'], User.id != member.id).first():
             field_errors['email'] = 'Ese email ya está registrado.'
@@ -3172,6 +3295,143 @@ def reactivate_member_plan(member_id):
     create_audit_log('subscription_reactivated', 'user', entity_id=member.id, actor_user_id=admin_user.id)
     db.session.commit()
     return jsonify({'success': True, 'member': _serialize_member_profile(member)})
+
+
+def _branch_usage(branch):
+    return {
+        'members_count': User.query.filter_by(branch_id=branch.id, role='cliente').count(),
+        'upcoming_classes': ClassSession.query.filter(
+            ClassSession.branch_id == branch.id, ClassSession.is_active.is_(True), ClassSession.starts_at >= local_now()).count(),
+    }
+
+
+def _serialize_branch(branch):
+    return {'id': branch.id, 'name': branch.name, 'address': branch.address, **_branch_usage(branch)}
+
+
+def _get_branch_for_admin(branch_id):
+    """Devuelve (admin, sucursal, None) o (None, None, error). 404 si es de otro gimnasio."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return None, None, forbidden
+    branch = db.session.get(Branch, branch_id)
+    if not branch or not branch.is_active or branch.gym_settings_id != get_gym_settings_for_user(admin_user).id:
+        return None, None, build_error_response('Sucursal no encontrada', 404, 'not_found')
+    return admin_user, branch, None
+
+
+def _read_branch_data(gym_settings_id, exclude_id=None):
+    """Devuelve (nombre, dirección, error)."""
+    data = request.get_json(silent=True) or {}
+    name = ' '.join(str(data.get('name') or '').split())
+    address = str(data.get('address') or '').strip() or None
+    if not name or len(name) > 60:
+        return None, None, 'El nombre de la sucursal es obligatorio (máximo 60 caracteres)'
+    if address and len(address) > 255:
+        return None, None, 'La dirección es demasiado larga'
+    if any(normalize_header(b.name) == normalize_header(name) and b.id != exclude_id for b in active_branches(gym_settings_id)):
+        return None, None, 'Ya existe una sucursal con ese nombre'
+    return name, address, None
+
+
+@app.route('/api/v1/admin/branches', methods=['GET'])
+@jwt_required()
+def list_branches():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    return jsonify({
+        'success': True,
+        'branches': [_serialize_branch(b) for b in active_branches(gym.id)],
+        'unassigned': {
+            'members': User.query.filter_by(gym_settings_id=gym.id, role='cliente', branch_id=None).count(),
+            'classes': ClassSession.query.filter(
+                ClassSession.gym_settings_id == gym.id, ClassSession.branch_id.is_(None),
+                ClassSession.starts_at >= local_now()).count(),
+        },
+    })
+
+
+@app.route('/api/v1/admin/branches', methods=['POST'])
+@jwt_required()
+def create_branch():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    name, address, error = _read_branch_data(gym.id)
+    if error:
+        return build_error_response(error, 400, 'validation_error')
+    branch = Branch(gym_settings_id=gym.id, name=name, address=address)
+    db.session.add(branch)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        return build_error_response('Ya existe una sucursal con ese nombre', 400, 'validation_error')
+    create_audit_log('branch_created', 'branch', entity_id=branch.id, actor_user_id=admin_user.id, detail=f'name={name}')
+    db.session.commit()
+    return jsonify({'success': True, 'branch': _serialize_branch(branch)}), 201
+
+
+@app.route('/api/v1/admin/branches/<int:branch_id>', methods=['PATCH'])
+@jwt_required()
+def update_branch(branch_id):
+    admin_user, branch, error = _get_branch_for_admin(branch_id)
+    if error:
+        return error
+    name, address, data_error = _read_branch_data(branch.gym_settings_id, exclude_id=branch.id)
+    if data_error:
+        return build_error_response(data_error, 400, 'validation_error')
+    branch.name, branch.address = name, address
+    create_audit_log('branch_updated', 'branch', entity_id=branch.id, actor_user_id=admin_user.id, detail=f'name={name}')
+    db.session.commit()
+    return jsonify({'success': True, 'branch': _serialize_branch(branch)})
+
+
+@app.route('/api/v1/admin/branches/<int:branch_id>', methods=['DELETE'])
+@jwt_required()
+def delete_branch(branch_id):
+    """Solo sin alumnos ni clases por venir. Se desactiva para conservar el historial."""
+    admin_user, branch, error = _get_branch_for_admin(branch_id)
+    if error:
+        return error
+    usage = _branch_usage(branch)
+    has_rules = ClassRecurrenceRule.query.filter_by(branch_id=branch.id, is_active=True).first()
+    if usage['members_count'] or usage['upcoming_classes'] or has_rules:
+        return build_error_response(
+            f'La sucursal tiene {usage["members_count"]} alumno(s) y {usage["upcoming_classes"]} clase(s) por venir: '
+            'pasalos a otra antes de eliminarla', 409, 'conflict')
+    branch.is_active = False
+    create_audit_log('branch_deleted', 'branch', entity_id=branch.id, actor_user_id=admin_user.id, detail=f'name={branch.name}')
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@app.route('/api/v1/admin/branches/<int:branch_id>/assign-unassigned', methods=['POST'])
+@jwt_required()
+def assign_unassigned_to_branch(branch_id):
+    """Pasa a esta sucursal los alumnos o las clases que todavía no tienen ninguna."""
+    admin_user, branch, error = _get_branch_for_admin(branch_id)
+    if error:
+        return error
+    target = (request.get_json(silent=True) or {}).get('target')
+    if target == 'members':
+        count = User.query.filter_by(gym_settings_id=branch.gym_settings_id, role='cliente', branch_id=None).update(
+            {User.branch_id: branch.id}, synchronize_session=False)
+    elif target == 'classes':
+        ClassRecurrenceRule.query.filter_by(gym_settings_id=branch.gym_settings_id, branch_id=None).update(
+            {ClassRecurrenceRule.branch_id: branch.id}, synchronize_session=False)
+        count = ClassSession.query.filter(
+            ClassSession.gym_settings_id == branch.gym_settings_id, ClassSession.branch_id.is_(None),
+            ClassSession.starts_at >= local_now()).update({ClassSession.branch_id: branch.id}, synchronize_session=False)
+    else:
+        return build_error_response('Indicá si son alumnos o clases', 400, 'validation_error')
+    create_audit_log('branch_bulk_assigned', 'branch', entity_id=branch.id, actor_user_id=admin_user.id,
+                     detail=f'target={target};count={count}')
+    db.session.commit()
+    return jsonify({'success': True, 'count': count})
 
 
 @app.route('/api/admin/dashboard', methods=['GET'])
@@ -3582,6 +3842,7 @@ def get_gym_settings():
             'primary_color': '#1a5f66',
             'secondary_color': '#e68a00',
             'cancel_without_penalty_hours': 1,
+            'members_can_use_all_branches': False,
         })
     
     return jsonify({
@@ -3594,6 +3855,7 @@ def get_gym_settings():
         'primary_color': settings.primary_color,
         'secondary_color': settings.secondary_color,
         'cancel_without_penalty_hours': max(int(1 if settings.cancel_without_penalty_hours is None else settings.cancel_without_penalty_hours), 0),
+        'members_can_use_all_branches': bool(settings.members_can_use_all_branches),
     })
 
 
@@ -3620,6 +3882,8 @@ def update_gym_settings():
     if 'logo_url' in data: settings.logo_url = data['logo_url']
     if 'primary_color' in data: settings.primary_color = data['primary_color']
     if 'secondary_color' in data: settings.secondary_color = data['secondary_color']
+    if 'members_can_use_all_branches' in data:
+        settings.members_can_use_all_branches = parse_bool(data['members_can_use_all_branches'])
     if 'cancel_without_penalty_hours' in data:
         try:
             settings.cancel_without_penalty_hours = max(int(data.get('cancel_without_penalty_hours')), 0)
@@ -3636,6 +3900,7 @@ def update_gym_settings():
         'phone': settings.phone,
         'email': settings.email,
         'cancel_without_penalty_hours': max(int(1 if settings.cancel_without_penalty_hours is None else settings.cancel_without_penalty_hours), 0),
+        'members_can_use_all_branches': bool(settings.members_can_use_all_branches),
     }})
 
 
@@ -3659,6 +3924,21 @@ def get_gym_classes():
     if settings:
         query = query.filter(ClassSession.gym_settings_id == settings.id)
 
+    # Página pública: sin sesión se muestran todas; un alumno ve las de su sucursal.
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=settings.id)} if settings else {}
+    try:
+        verify_jwt_in_request(optional=True)
+        identity = get_jwt_identity()
+    except Exception:
+        identity = None  # Token vencido o inválido: se lo trata como visitante.
+    branch_missing = False
+    viewer = db.session.get(User, int(identity)) if identity else None
+    if viewer and settings and viewer.role != 'admin' and viewer.gym_settings_id == settings.id:
+        branch_filter = visible_branch_filter(viewer, settings)
+        if branch_filter is not None:
+            query = query.filter(branch_filter)
+            branch_missing = not viewer.branch_id
+
     class_sessions = query.order_by(ClassSession.starts_at.asc()).all()
 
     grouped = {}
@@ -3677,6 +3957,8 @@ def get_gym_classes():
             'type': session.class_type,
             'duration': 60,
             'instructor': session.instructor,
+            'branch_id': session.branch_id,
+            'branch_name': branch_names.get(session.branch_id),
             'spots': session.capacity,
             'available': available,
         })
@@ -3693,6 +3975,7 @@ def get_gym_classes():
         'gym_name': settings.gym_name if settings else 'Gimnasio',
         'gym_subdomain': settings.gym_subdomain if settings else requested_subdomain,
         'classes': grouped_days,
+        'branch_missing': branch_missing,
     })
 
 
@@ -3780,7 +4063,7 @@ def book_gym_class():
     
     class_date = session.starts_at.date() if session else (parse_iso_date(day) or local_now().date())
     user = lock_for_booking(User, user.id)
-    rule_error = get_booking_error(user, class_date)
+    rule_error = get_branch_error(user, session) or get_booking_error(user, class_date)
     if rule_error:
         return build_error_response(rule_error, 400, 'validation_error')
 

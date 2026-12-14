@@ -49,6 +49,17 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     return all;
   }
 
+  let branches = [];
+  let classBranchFilter = "";
+  let userBranchFilter = "";
+
+  async function loadBranchList() {
+    const response = await apiCall("/v1/admin/branches");
+    branches = response?.branches || [];
+  }
+
+  const branchOptions = () => branches.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`).join("");
+
   function renderSessionsTable(sessions) {
     if (!sessions.length) {
       return '<p style="color:var(--text-muted); margin-top:12px;">No hay clases creadas todavía.</p>';
@@ -78,9 +89,11 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
                 ${session.is_active === false ? '<span style="padding:3px 8px; border-radius:999px; border:1px solid rgba(255,107,107,0.35); background:rgba(255,107,107,0.12); color:var(--danger); font-weight:700;">Deshabilitada</span>' : '<span style="padding:3px 8px; border-radius:999px; border:1px solid rgba(78,205,196,0.35); background:rgba(78,205,196,0.12); color:var(--success); font-weight:700;">Activa</span>'}
                 ${session.recurrence_id ? `<span style="margin-left:6px; padding:3px 8px; border-radius:999px; border:1px solid rgba(26,95,102,0.25); background:rgba(26,95,102,0.08); color:var(--teal); font-weight:700;">Repite${session._seriesCount ? ` · ${session._seriesCount}` : ''}</span>` : ''}
               </td>
-              <td style="padding:10px 8px; font-size:13px; color:var(--text-muted);">${new Date(session.starts_at).toLocaleString('es-AR')}</td>
+              <td style="padding:10px 8px; font-size:13px; color:var(--text-muted);">${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}</td>
               <td style="padding:10px 8px; font-size:13px;">${escapeHtml(session.instructor)}</td>
-              <td style="padding:10px 8px; font-size:13px;">${escapeHtml(session.room)}</td>
+              <td style="padding:10px 8px; font-size:13px;">${escapeHtml(session.room)}${
+                branches.length ? `<div style="font-size:11px; color:var(--text-muted);">${escapeHtml(session.branch_name || "Sin sucursal")}</div>` : ""
+              }</td>
               <td style="padding:10px 8px; text-align:center; font-size:13px;">
                 <span style="padding:4px 10px; background:rgba(78,205,196,0.15); color:var(--success); border-radius:20px; font-size:11px; font-weight:700;">
                   ${escapeHtml(session.spots_available)}/${escapeHtml(session.capacity)}
@@ -116,6 +129,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
               <input id="new-session-room" type="text" placeholder="Sala" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
               <input id="new-session-capacity" type="number" min="1" max="100" value="15" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
             </div>
+            ${branches.length ? `<select id="new-session-branch" aria-label="Sucursal" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);"><option value="">Seleccionar sucursal</option>${branchOptions()}</select>` : ""}
             <div style="display:flex; flex-wrap:wrap; gap:14px; align-items:center;">
               <label style="display:flex; gap:8px; align-items:center; font-size:12px; color:var(--text-muted); cursor:pointer;">
                 <input id="new-session-repeat" type="checkbox" style="accent-color: var(--teal);">
@@ -137,6 +151,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
 
         <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border);">
           <h4 style="font-size:14px; margin-bottom:4px;">Agenda con cupos y lista de espera</h4>
+          ${branches.length ? `<select id="class-branch-filter" aria-label="Filtrar clases por sucursal" style="margin-top:8px; padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);"><option value="">Todas las sucursales</option>${branchOptions()}</select>` : ""}
           ${renderSessionsTable(sessions)}
         </div>
       </div>
@@ -144,8 +159,10 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
   }
 
   async function renderAndBindSchedules(container) {
-    const rawSessions = await fetchUpcomingSessions();
-    const sessions = collapseRecurringSessions(rawSessions);
+    const [rawSessions] = await Promise.all([fetchUpcomingSessions(), loadBranchList()]);
+    const sessions = collapseRecurringSessions(
+      rawSessions.filter((session) => !classBranchFilter || String(session.branch_id) === classBranchFilter),
+    );
     container.innerHTML = renderSchedulesContainer(sessions);
 
     const sessionsById = Object.fromEntries(sessions.map((session) => [Number(session.id), session]));
@@ -165,6 +182,15 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     const capacityInput = document.getElementById('new-session-capacity');
     const repeatInput = document.getElementById('new-session-repeat');
     const disabledInput = document.getElementById('new-session-disabled');
+    const branchInput = document.getElementById('new-session-branch');
+    const branchFilter = document.getElementById('class-branch-filter');
+    if (branchFilter) {
+      branchFilter.value = classBranchFilter;
+      branchFilter.addEventListener('change', async () => {
+        classBranchFilter = branchFilter.value;
+        await renderAndBindSchedules(container);
+      });
+    }
 
     const weekdayOptions = [
       { value: '1', label: 'Lunes' },
@@ -300,6 +326,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
             instructor: sourceSession.instructor,
             starts_at: startsAt,
             room: roomValue,
+            branch_id: sourceSession.branch_id,
             capacity: Number(sourceSession.capacity || 15),
             repeat_weekly: true,
             is_active: sourceSession.is_active !== false,
@@ -368,6 +395,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
       if (instructorInput) { instructorInput.value = session.instructor || ''; }
       if (startsInput) { startsInput.value = toDatetimeLocalValue(session.starts_at); }
       if (roomInput) { roomInput.value = session.room || ''; }
+      if (branchInput) { branchInput.value = session.branch_id ? String(session.branch_id) : ''; }
       if (capacityInput) { capacityInput.value = String(session.capacity || 15); }
 
       const isSeries = Boolean(session.recurrence_id);
@@ -425,8 +453,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         }
 
         const confirmed = window.confirm(session.recurrence_id
-          ? `¿Detener la repetición de ${session.class_type} a partir de ${new Date(session.starts_at).toLocaleString('es-AR')}?`
-          : `¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR')})?`);
+          ? `¿Detener la repetición de ${session.class_type} a partir de ${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}?`
+          : `¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })})?`);
         if (!confirmed) {
           return;
         }
@@ -464,6 +492,11 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         return;
       }
 
+      if (branchInput && !branchInput.value) {
+        message.textContent = 'Elegí la sucursal.';
+        return;
+      }
+
       const normalizedStartsRaw = startsRaw.trim();
       const startsAt = normalizedStartsRaw.length === 16
         ? `${normalizedStartsRaw}:00`
@@ -489,6 +522,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
           instructor,
           starts_at: startsAt,
           room,
+          ...(branchInput ? { branch_id: Number(branchInput.value) } : {}),
           capacity,
           repeat_weekly: !editingSessionId && repeatWeekly,
           is_active: !isDisabled,
@@ -591,20 +625,12 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
       return;
     }
 
-    const [usersData, gymsData] = await Promise.all([apiCall("/admin/users"), apiCall("/v1/admin/gyms")]);
+    const [usersData] = await Promise.all([apiCall("/admin/users"), loadBranchList()]);
 
-    if (!usersData?.users || !gymsData?.gyms) {
-      container.innerHTML = '<p style="color:var(--danger);">Error al cargar usuarios/gimnasios</p>';
+    if (!usersData?.users) {
+      container.innerHTML = '<p style="color:var(--danger);">Error al cargar los clientes</p>';
       return;
     }
-
-    const gymOptions = gymsData.gyms
-      .map(
-        (gym) => `<option value="${escapeHtml(gym.id)}">${escapeHtml(gym.gym_name || "Mi Gimnasio")}${
-          gym.gym_subdomain ? ` (${escapeHtml(gym.gym_subdomain)})` : ""
-        }</option>`,
-      )
-      .join("");
 
     const renderUsersRows = (users) =>
       users
@@ -615,7 +641,11 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
               <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${escapeHtml(user.email || "-")}${
                 user.dni ? `<div style="font-size:11px;">DNI ${escapeHtml(user.dni)}</div>` : ""
               }</td>
-              <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.gym_name || "-")}</td>
+              <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.gym_name || "-")}${
+                branches.length && user.role === "cliente"
+                  ? `<div style="font-size:11px; color:${user.branch_name ? "var(--text-muted)" : "var(--danger)"};">${escapeHtml(user.branch_name || "Sin sucursal")}</div>`
+                  : ""
+              }</td>
               <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${escapeHtml(user.plan || "Sin plan")}</span></td>
               <td style="padding:12px 8px; text-align:center;">
                 <span style="padding:4px 10px; background:${
@@ -647,22 +677,24 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     container.innerHTML = `
       <div id="admin-member-import"></div>
       <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border); margin-bottom:20px;">
-        <h4 style="font-size:14px; margin-bottom:12px;">Crear cliente y vincular gimnasio</h4>
+        <h4 style="font-size:14px; margin-bottom:12px;">Crear cliente</h4>
         <form id="admin-create-client-form" style="display:grid; gap:10px;">
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
             <input id="new-client-name" type="text" placeholder="Nombre" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
             <input id="new-client-last-name" type="text" placeholder="Apellido" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-            <input id="new-client-email" type="email" placeholder="Email" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
-            <input id="new-client-password" type="password" placeholder="Contraseña" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; align-items:end;">
+            <input id="new-client-phone" type="tel" placeholder="Celular" aria-label="Celular" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            <input id="new-client-dni" type="text" inputmode="numeric" placeholder="DNI" aria-label="DNI" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            <label style="font-size:12px; color:var(--text-muted); display:grid; gap:4px;">Fecha de nacimiento
+              <input id="new-client-birth" type="date" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            </label>
+            ${branches.length ? `<select id="new-client-branch" aria-label="Sucursal" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);"><option value="">Seleccionar sucursal</option>${branchOptions()}</select>` : ""}
           </div>
-          <div>
-            <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Gimnasio</label>
-            <select id="new-client-gym" style="width:100%; padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
-              <option value="">Seleccionar gimnasio</option>
-              ${gymOptions}
-            </select>
+          <div style="font-size:12px; color:var(--text-muted);">Para que pueda entrar a la app, cargá email y contraseña. También podés hacerlo después desde la ficha.</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <input id="new-client-email" type="email" placeholder="Email (opcional)" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+            <input id="new-client-password" type="password" autocomplete="new-password" placeholder="Contraseña (opcional, mín. 8)" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
           </div>
           <div id="admin-users-message" style="font-size:12px; color:var(--text-muted);"></div>
           <div style="display:flex; justify-content:flex-end;">
@@ -671,13 +703,15 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         </form>
       </div>
 
+      ${branches.length ? `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:10px;">
-        <div style="font-size:12px; color:var(--text-muted);">Filtrar clientes por gimnasio</div>
-        <select id="admin-users-gym-filter" style="min-width:280px; padding:8px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
-          <option value="">Todos los gimnasios</option>
-          ${gymOptions}
+        <label for="admin-users-branch-filter" style="font-size:12px; color:var(--text-muted);">Filtrar clientes por sucursal</label>
+        <select id="admin-users-branch-filter" style="min-width:220px; padding:8px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+          <option value="">Todas las sucursales</option>
+          ${branchOptions()}
+          <option value="none">Sin sucursal</option>
         </select>
-      </div>
+      </div>` : ""}
 
       <table style="width:100%; border-collapse:collapse;">
         <thead>
@@ -737,7 +771,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
 
     const form = document.getElementById("admin-create-client-form");
     const message = document.getElementById("admin-users-message");
-    const filterSelect = document.getElementById("admin-users-gym-filter");
+    const filterSelect = document.getElementById("admin-users-branch-filter");
     const tableBody = document.getElementById("admin-users-table-body");
     const addCreditsModal = document.getElementById('admin-add-credits-modal');
     const addCreditsForm = document.getElementById('admin-add-credits-form');
@@ -832,19 +866,23 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     });
 
     filterSelect?.addEventListener("change", () => {
-      const selectedGymId = Number(filterSelect.value || 0);
-      const filteredUsers = selectedGymId
-        ? usersData.users.filter((user) => Number(user.gym_settings_id || 0) === selectedGymId)
+      userBranchFilter = filterSelect.value;
+      const filteredUsers = userBranchFilter
+        ? usersData.users.filter((user) => user.role === "cliente" && String(user.branch_id || "none") === userBranchFilter)
         : usersData.users;
 
         if (!filteredUsers.length) {
           tableBody.innerHTML =
-          '<tr><td colspan="10" style="padding:16px; text-align:center; color:var(--text-muted);">No hay clientes para el gimnasio seleccionado.</td></tr>';
+          '<tr><td colspan="10" style="padding:16px; text-align:center; color:var(--text-muted);">No hay clientes en la sucursal seleccionada.</td></tr>';
         return;
       }
 
       tableBody.innerHTML = renderUsersRows(filteredUsers);
     });
+    if (filterSelect && userBranchFilter) {
+      filterSelect.value = userBranchFilter;
+      filterSelect.dispatchEvent(new Event("change"));
+    }
 
     tableBody?.addEventListener('click', async (event) => {
       const target = event.target;
@@ -919,11 +957,14 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         last_name: document.getElementById("new-client-last-name")?.value?.trim(),
         email: document.getElementById("new-client-email")?.value?.trim(),
         password: document.getElementById("new-client-password")?.value || "",
-        gym_settings_id: Number(document.getElementById("new-client-gym")?.value || 0),
+        phone: document.getElementById("new-client-phone")?.value?.trim(),
+        dni: document.getElementById("new-client-dni")?.value?.trim(),
+        birth_date: document.getElementById("new-client-birth")?.value || "",
+        branch_id: document.getElementById("new-client-branch")?.value || null,
       };
 
-      if (!payload.name || !payload.email || !payload.password || !payload.gym_settings_id) {
-        message.textContent = "Completá nombre, email, contraseña y gimnasio.";
+      if (!payload.name) {
+        message.textContent = "Completá el nombre.";
         return;
       }
 

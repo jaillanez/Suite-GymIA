@@ -1,7 +1,9 @@
 import { APP_EVENTS } from '../../../core/events/event-types.js';
+import { createBranchesSectionHandlers } from './branches-section.js';
 
 export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', getToken, eventBus }) {
   const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024;
+  const { loadBranches } = createBranchesSectionHandlers({ apiCall });
   let selectedLogoFile = null;
   let gymConfigInitialized = false;
 
@@ -73,6 +75,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
   }
 
   async function loadGymConfig() {
+    loadBranches();
     const data = await apiCall('/gym/settings');
     if (data && !data.error) {
       document.getElementById('gym-name').value = data.gym_name || '';
@@ -81,6 +84,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
       document.getElementById('gym-phone').value = data.phone || '';
       document.getElementById('gym-email').value = data.email || '';
       document.getElementById('cancel-without-penalty-hours').value = data.cancel_without_penalty_hours ?? 1;
+      document.getElementById('members-can-use-all-branches').checked = Boolean(data.members_can_use_all_branches);
       document.getElementById('gym-logo').value = data.logo_url || '';
       document.getElementById('booking-url').textContent = `${window.location.origin}/${data.gym_subdomain || 'gym'}`;
 
@@ -143,6 +147,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
                 phone: document.getElementById('gym-phone').value,
                 email: document.getElementById('gym-email').value,
                 cancel_without_penalty_hours: Number(document.getElementById('cancel-without-penalty-hours').value || 1),
+                members_can_use_all_branches: document.getElementById('members-can-use-all-branches').checked,
                 logo_url: document.getElementById('gym-logo').value,
               }),
             });

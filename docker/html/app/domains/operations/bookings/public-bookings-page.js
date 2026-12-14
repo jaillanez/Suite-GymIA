@@ -9,6 +9,7 @@ let currentUser = null;
 let currentSubdomain = "fitcenter";
 let selectedDate = "";
 let selectedClassType = "all";
+let selectedBranchId = "";
 let activeSupportConversationId = null;
 let supportPollTimer = null;
 let supportPollInFlight = false;
@@ -33,6 +34,9 @@ function renderClasses() {
     }
 
     const filteredClasses = (dayData?.classes || []).filter((classItem) => {
+      if (selectedBranchId && classItem.branch_id && String(classItem.branch_id) !== selectedBranchId) {
+        return false;
+      }
       if (!hasTypeFilter) {
         return true;
       }
@@ -59,7 +63,7 @@ function renderClasses() {
               <div class="class-time">${classItem.time}</div>
               <div class="class-details">
                 <h4>${classItem.type}</h4>
-                <p>${classItem.instructor} · ${classItem.duration} min</p>
+                <p>${classItem.instructor} · ${classItem.duration} min${classItem.branch_name ? ` · 📍 ${escapeHtml(classItem.branch_name)}` : ""}</p>
                 <span class="spots ${classItem.available === 0 ? "low" : classItem.available < 5 ? "low" : "available"}">
                   ${
                     classItem.available === 0
@@ -79,6 +83,10 @@ function renderClasses() {
       </div>
     `;
   });
+
+  if (classesData?.branch_missing) {
+    html = `<p style="text-align:center; padding:16px; margin-bottom:12px; border:1px solid var(--border); border-radius:10px;">Todavía no tenés sucursal asignada. Pedísela al gimnasio para ver y reservar sus clases.</p>${html}`;
+  }
 
   container.innerHTML =
     html || "<p style='text-align:center; color:var(--text-muted); padding:40px;'>No hay clases para los filtros seleccionados</p>";
@@ -153,7 +161,38 @@ function populateClassTypeOptions() {
   select.value = selectedClassType;
 }
 
+/** El filtro aparece solo si hay clases de más de una sucursal para elegir. */
+function populateBranchOptions() {
+  const branches = new Map();
+  (classesData?.classes || []).forEach((day) =>
+    (day?.classes || []).forEach((item) => item.branch_id && branches.set(String(item.branch_id), item.branch_name)),
+  );
+  if (!branches.has(selectedBranchId)) selectedBranchId = "";
+  const select = document.getElementById("classes-branch-filter");
+  select.innerHTML = '<option value="">Todas las sucursales</option>' + Array.from(branches)
+    .sort((a, b) => a[1].localeCompare(b[1], "es"))
+    .map(([id, name]) => `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`)
+    .join("");
+  select.value = selectedBranchId;
+  document.getElementById("classes-branch-control").style.display = branches.size > 1 ? "" : "none";
+}
+
+/** Con sesión iniciada el servidor devuelve solo las clases de la sucursal del alumno. */
+async function fetchClasses(subdomain) {
+  const token = getToken();
+  const response = await fetch(`/api/gym/classes?subdomain=${encodeURIComponent(subdomain)}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) throw new Error("classes_unavailable");
+  return response.json();
+}
+
 function bindClassFilters() {
+  const branchSelect = document.getElementById("classes-branch-filter");
+  branchSelect?.addEventListener("change", () => {
+    selectedBranchId = branchSelect.value;
+    renderClasses();
+  });
   const dateInput = document.getElementById("classes-date-filter");
   const typeSelect = document.getElementById("classes-type-filter");
   const clearButton = document.getElementById("classes-clear-filters");
@@ -171,6 +210,10 @@ function bindClassFilters() {
   clearButton?.addEventListener("click", () => {
     selectedDate = "";
     selectedClassType = "all";
+    selectedBranchId = "";
+    if (branchSelect) {
+      branchSelect.value = "";
+    }
     if (dateInput) {
       dateInput.value = "";
     }
@@ -605,7 +648,7 @@ async function renderTurnosFeature() {
         <div class="feature-item" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
           <div style="min-width:0;">
             <strong>${escapeHtml(schedule.class_type)}</strong>
-            <span>${escapeHtml(new Date(schedule.date).toLocaleString("es-AR"))} · ${escapeHtml(schedule.instructor || "Instructor por definir")} · ${escapeHtml(schedule.room || "Sala")}</span>
+            <span>${escapeHtml(new Date(schedule.date).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short", hour12: false }))} · ${escapeHtml(schedule.instructor || "Instructor por definir")} · ${escapeHtml(schedule.room || "Sala")}${schedule.branch_name ? ` · 📍 ${escapeHtml(schedule.branch_name)}` : ""}</span>
           </div>
           <span style="white-space:nowrap; padding:4px 10px; border-radius:20px; font-size:11px; font-weight:700; background:${meta.bg}; color:${meta.color};">${meta.label}</span>
         </div>
@@ -647,7 +690,8 @@ async function renderPerfilFeature() {
     if (!dateValue) {
       return "No definido";
     }
-    const parsed = new Date(dateValue);
+    // Sin hora se leería en UTC y mostraría el día anterior.
+    const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(dateValue) ? `${dateValue}T00:00:00` : dateValue);
     if (Number.isNaN(parsed.getTime())) {
       return "No definido";
     }
@@ -1094,8 +1138,9 @@ async function loadGymData() {
       document.getElementById("gym-logo").style.display = "block";
     }
 
-    classesData = await apiPublicCall(`/gym/classes?subdomain=${encodeURIComponent(subdomain)}`);
+    classesData = await fetchClasses(subdomain);
     populateClassTypeOptions();
+    populateBranchOptions();
     renderClasses();
   } catch (_error) {
     document.getElementById("classes-container").innerHTML =

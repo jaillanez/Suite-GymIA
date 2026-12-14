@@ -62,6 +62,7 @@ IMPORT_FIELDS: tuple[ImportField, ...] = (
         'certificado', 'certificado medico', 'apto medico', 'vencimiento certificado',
         'vto certificado', 'vencimiento apto medico', 'vencimiento certificado medico',
     )),
+    ImportField('branch', 'Sucursal', synonyms=('sucursal', 'sede', 'local', 'sucursal asignada')),
     ImportField('notes', 'Notas', synonyms=('notas', 'nota', 'observaciones', 'observacion', 'comentarios')),
 )
 FIELDS_BY_KEY = {f.key: f for f in IMPORT_FIELDS}
@@ -333,6 +334,8 @@ def build_member_rows(rows: list[list[Any]], mapping: dict[str, int | None], tod
         member.data['plan'] = plan[:50] or None
         end_date = member.data.get('plan_end_date')
         member.data['plan_status'] = 'inactive' if end_date and end_date < today else 'active'
+
+        member.data['branch'] = _cell_text(cell('branch'))[:60] or None
 
         notes = _cell_text(cell('notes'))
         member.data['notes'] = notes[:2000] or None

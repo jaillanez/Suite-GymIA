@@ -44,6 +44,7 @@ function badge({ text, color, bg }) {
 export function createMemberProfileHandlers({ apiCall, onSaved }) {
   let dialog = null;
   let membershipTypes = [];
+  let branches = [];
 
   function ensureDialog() {
     if (dialog) return dialog;
@@ -65,11 +66,13 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     box.innerHTML = `<div style="padding:24px;">Cargando ficha...</div>`;
     if (!box.open) box.showModal();
 
-    const [response, typesResponse] = await Promise.all([
+    const [response, typesResponse, branchesResponse] = await Promise.all([
       apiCall(`/v1/admin/members/${encodeURIComponent(memberId)}`),
       apiCall("/v1/admin/membership-types"),
+      apiCall("/v1/admin/branches"),
     ]);
     membershipTypes = (typesResponse?.membership_types || []).filter((t) => t.is_active);
+    branches = branchesResponse?.branches || [];
     if (!response?.member) {
       box.innerHTML = `
         <div style="padding:24px;">
@@ -88,7 +91,18 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     const certificate = CERTIFICATE_BADGES[member.medical_certificate_status] || CERTIFICATE_BADGES.missing;
     const plan = PLAN_BADGES[member.plan_status] || PLAN_BADGES.active;
 
-    const fieldInputs = FIELDS.map((field) => {
+    const branchInput = branches.length
+      ? `<div>
+          <label for="member-field-branch_id" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Sucursal</label>
+          <select id="member-field-branch_id" name="branch_id" style="${INPUT}">
+            ${member.branch_id ? "" : '<option value="">Sin sucursal</option>'}
+            ${branches.map((b) => `<option value="${escapeHtml(b.id)}" ${b.id === member.branch_id ? "selected" : ""}>${escapeHtml(b.name)}</option>`).join("")}
+          </select>
+          <div data-error-for="branch_id" style="color:var(--danger); font-size:11px; margin-top:3px;"></div>
+        </div>`
+      : "";
+
+    const fieldInputs = branchInput + FIELDS.map((field) => {
       const id = `member-field-${field.key}`;
       const value = member[field.key] ?? "";
       const control =
@@ -352,6 +366,8 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         const value = form.elements[field.key].value.trim();
         if (value !== String(member[field.key] ?? "")) changes[field.key] = value;
       });
+      const branchValue = form.elements.branch_id?.value;
+      if (branchValue && branchValue !== String(member.branch_id ?? "")) changes.branch_id = Number(branchValue);
       if (!Object.keys(changes).length) {
         message.style.color = "var(--text-muted)";
         message.textContent = "No hay cambios para guardar.";

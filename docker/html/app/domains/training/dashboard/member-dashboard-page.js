@@ -17,7 +17,8 @@ import { APP_EVENTS } from '../../../core/events/event-types.js';
 const API_URL = '/api';
 
 function formatDate(dateStr) {
-    const date = new Date(dateStr);
+    // Una fecha sin hora (aaaa-mm-dd) se lee en UTC y en Argentina mostraría el día anterior.
+    const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr);
     return date.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 

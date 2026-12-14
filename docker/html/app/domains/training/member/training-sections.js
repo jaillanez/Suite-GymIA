@@ -104,7 +104,7 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
           (schedule) => `
           <div class="turno-item">
             <div class="turno-dot spinning"></div>
-            <div class="turno-info"><div class="turno-name">${schedule.class_type}</div><div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR')}</div></div>
+            <div class="turno-info"><div class="turno-name">${schedule.class_type}</div><div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}</div></div>
             <span class="turno-badge confirmed">${scheduleStatusMeta(schedule.status).label}</span>
           </div>
         `,
@@ -151,7 +151,7 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
               <div class="turno-dot spinning"></div>
               <div class="turno-info">
                 <div class="turno-name">${schedule.class_type}</div>
-                <div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR')} · ${schedule.instructor || ''} · ${schedule.room || ''}</div>
+                <div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })} · ${schedule.instructor || ''} · ${schedule.room || ''}</div>
               </div>
               <span class="turno-badge ${statusMeta.className}">${statusMeta.label}</span>
             </div>
