@@ -157,6 +157,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     bindProfileForm(member);
     bindPasswordForm(member);
     bindMembershipForm(member);
+    bindPlanActions(member);
     box.querySelector("#member-field-name")?.focus();
   }
 
@@ -164,7 +165,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     const current = member.membership_type;
     const classes = member.classes_unlimited
       ? "Clases libres"
-      : current || member.class_credits_total
+      : member.class_credits_total
         ? `${escapeHtml(member.class_credits)} de ${escapeHtml(member.class_credits_total)} clases disponibles`
         : "";
     const summary = current
@@ -173,12 +174,16 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         ? `<strong>${escapeHtml(member.plan)}</strong> (cargado como texto, sin tipo de abono) · vence ${escapeHtml(formatIsoDate(member.plan_end_date))}`
         : "Sin abono asignado.";
 
+    const extras = `${renderUpcoming(member)}${renderFreeze(member)}`;
+
     if (!membershipTypes.length) {
       return `
         <section style="${SECTION}">
           <h4 style="font-size:14px;">Abono</h4>
           <p style="font-size:13px; margin-top:6px;">${summary}</p>
           <p style="font-size:12px; color:var(--text-muted); margin-top:6px;">Para asignar abonos, primero creá los tipos de abono en la sección «Abonos».</p>
+          ${extras}
+          <div data-role="membership-message" role="status" aria-live="polite" style="font-size:13px; margin-top:8px;"></div>
         </section>`;
     }
 
@@ -208,7 +213,65 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
           <button type="submit" style="${BTN_PRIMARY}">${current ? "Asignar / renovar" : "Asignar abono"}</button>
         </div>
         <div data-role="membership-message" role="status" aria-live="polite" style="font-size:13px; margin-top:8px;"></div>
+        ${extras}
       </form>`;
+  }
+
+  function renderUpcoming(member) {
+    return (member.upcoming_contracts || [])
+      .map((contract) => {
+        const classes = contract.credits_total === null ? "clases libres" : `${contract.credits_left} de ${contract.credits_total} clases`;
+        return `
+          <div style="display:flex; gap:12px; align-items:center; justify-content:space-between; margin-top:10px; flex-wrap:wrap; font-size:13px;">
+            <span>Próximo: <strong>${escapeHtml(contract.name)}</strong> · del ${escapeHtml(formatIsoDate(contract.starts_on))} al ${escapeHtml(formatIsoDate(contract.ends_on))} · ${escapeHtml(classes)}</span>
+            <button type="button" data-cancel-contract="${escapeHtml(contract.id)}" style="${BTN_SECONDARY}">Anular</button>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function renderFreeze(member) {
+    const wrap = "display:flex; gap:10px; align-items:center; margin-top:14px; padding-top:12px; border-top:1px solid var(--border); flex-wrap:wrap; font-size:13px;";
+    if (member.plan_status === "frozen") {
+      return `<div style="${wrap}"><span style="flex:1;">Congelado: no puede reservar hasta que lo reactives.</span>
+        <button type="button" data-plan-action="reactivate" style="${BTN_SECONDARY}">Reactivar</button></div>`;
+    }
+    if (member.plan_status !== "active" || !member.plan_end_date) return "";
+    return `<div style="${wrap}">
+        <label for="member-freeze-days" style="flex:1;">Congelar y correr el vencimiento (días)</label>
+        <input id="member-freeze-days" type="number" min="1" max="90" value="7" style="${INPUT} width:80px;">
+        <button type="button" data-plan-action="freeze" style="${BTN_SECONDARY}">Congelar</button></div>`;
+  }
+
+  function bindPlanActions(member) {
+    const base = `/v1/admin/members/${encodeURIComponent(member.id)}`;
+    async function run(button, path, options, successText) {
+      button.disabled = true;
+      const response = await apiCall(`${base}${path}`, options);
+      button.disabled = false;
+      if (response?.member) {
+        render(response.member);
+        onSaved?.();
+      }
+      const message = dialog.querySelector('[data-role="membership-message"]');
+      if (message) {
+        message.style.color = response?.member ? "var(--success)" : "var(--danger)";
+        message.textContent = response?.member ? successText : response?.error || "No se pudo completar la acción.";
+      }
+    }
+    dialog.querySelectorAll("[data-cancel-contract]").forEach((button) =>
+      button.addEventListener("click", () => {
+        if (!confirm("¿Anular esta renovación?")) return;
+        run(button, `/contracts/${encodeURIComponent(button.dataset.cancelContract)}`, { method: "DELETE" }, "Renovación anulada.");
+      }),
+    );
+    dialog.querySelector('[data-plan-action="freeze"]')?.addEventListener("click", (event) => {
+      const days = Number(dialog.querySelector("#member-freeze-days").value);
+      run(event.currentTarget, "/freeze", { method: "POST", body: JSON.stringify({ days }) }, `Abono congelado: el vencimiento se corrió ${days} días.`);
+    });
+    dialog.querySelector('[data-plan-action="reactivate"]')?.addEventListener("click", (event) =>
+      run(event.currentTarget, "/reactivate", { method: "POST" }, "Abono reactivado."),
+    );
   }
 
   function bindMembershipForm(member) {
@@ -225,7 +288,15 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         return;
       }
       const credits = type.class_credits ? ` con ${describeClasses(type.class_credits)}` : " con clases libres";
-      preview.textContent = `Cubre del ${formatIsoDate(start)} al ${formatIsoDate(periodEnd(start, type.duration_unit, type.duration_count))}${credits}. Reemplaza el período y los créditos actuales.`;
+      const now = new Date();
+      const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+      const inForce = member.plan_end_date && member.plan_end_date >= today;
+      const effect = !inForce
+        ? ""
+        : start > member.plan_end_date
+          ? " Empieza cuando termina el actual: no pierde días ni clases."
+          : " Atención: reemplaza el abono vigente y se pierden sus clases.";
+      preview.textContent = `Cubre del ${formatIsoDate(start)} al ${formatIsoDate(periodEnd(start, type.duration_unit, type.duration_count))}${credits}.${effect}`;
     }
     form.elements.membership_type_id.addEventListener("change", updatePreview);
     form.elements.start_date.addEventListener("input", updatePreview);
@@ -260,7 +331,8 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
       const newMessage = dialog.querySelector('[data-role="membership-message"]');
       if (newMessage) {
         newMessage.style.color = "var(--success)";
-        newMessage.textContent = `Abono asignado: vence el ${formatIsoDate(response.member.plan_end_date)}.`;
+        const last = (response.member.upcoming_contracts || []).at(-1);
+        newMessage.textContent = `Abono asignado: vence el ${formatIsoDate(last ? last.ends_on : response.member.plan_end_date)}.`;
       }
       onSaved?.();
     });

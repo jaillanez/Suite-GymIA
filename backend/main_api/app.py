@@ -277,6 +277,28 @@ class MembershipType(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class MembershipContract(db.Model):
+    """Cada abono asignado a un socio, con las condiciones de ese momento.
+
+    El contrato en curso ('current') se usa a través de users.plan_* y users.class_credits*.
+    Una renovación anticipada queda 'upcoming' con sus propias clases hasta que empieza.
+    """
+    __tablename__ = 'membership_contracts'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    membership_type_id = db.Column(db.Integer, db.ForeignKey('membership_types.id'), nullable=False)
+    name = db.Column(db.String(60), nullable=False)
+    price = db.Column(db.Numeric(12, 2), nullable=False, default=0)
+    starts_on = db.Column(db.Date, nullable=False)
+    ends_on = db.Column(db.Date, nullable=False)
+    credits_total = db.Column(db.Integer, nullable=True)  # NULL = libre
+    # Solo se usa mientras está 'upcoming'; al empezar pasa a users.class_credits.
+    credits_left = db.Column(db.Integer, nullable=True)
+    status = db.Column(db.String(20), nullable=False)  # upcoming | current | finished | replaced | cancelled
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class Routine(db.Model):
     __tablename__ = 'routines'
     id = db.Column(db.Integer, primary_key=True)
@@ -398,6 +420,8 @@ class ClassBooking(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     status = db.Column(db.String(20), nullable=False, default='confirmed')
     waitlist_position = db.Column(db.Integer, nullable=True)
+    # De dónde salió la clase: free | current | contract:<id>. NULL en reservas viejas o en espera.
+    credit_source = db.Column(db.String(30), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     __table_args__ = (
@@ -417,6 +441,8 @@ class PublicClassBooking(db.Model):
     client_phone = db.Column(db.String(50), nullable=True)
     status = db.Column(db.String(20), nullable=False, default='confirmed')
     waitlist_position = db.Column(db.Integer, nullable=True)
+    # De dónde salió la clase: free | current | contract:<id>. NULL en reservas viejas o en espera.
+    credit_source = db.Column(db.String(30), nullable=True)
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -493,6 +519,10 @@ def ensure_schema_updates():
             'ALTER TABLE users ADD COLUMN membership_type_id INTEGER REFERENCES membership_types(id)'
         ))
         db.session.commit()
+    for booking_table in ('class_bookings', 'public_class_bookings'):
+        if 'credit_source' not in {col['name'] for col in inspector.get_columns(booking_table)}:
+            db.session.execute(text(f'ALTER TABLE {booking_table} ADD COLUMN credit_source VARCHAR(30)'))
+            db.session.commit()
     # Nombre de abono único por gimnasio, sin distinguir mayúsculas.
     db.session.execute(text(
         'CREATE UNIQUE INDEX IF NOT EXISTS uq_membership_types_gym_name '
@@ -579,9 +609,75 @@ def get_gym_settings_for_subdomain(subdomain):
     return GymSettings.query.filter_by(gym_subdomain=subdomain).first()
 
 
-def normalize_user_class_credits(user):
+def upcoming_contracts(user):
+    return (MembershipContract.query.filter_by(user_id=user.id, status='upcoming')
+            .populate_existing().order_by(MembershipContract.starts_on.asc()).all())
+
+
+def current_contract(user):
+    return MembershipContract.query.filter_by(user_id=user.id, status='current').first()
+
+
+def start_contract(user, contract, closing_status='finished'):
+    """Pone en curso un contrato: sus fechas y clases pasan a ser las del socio."""
+    today = local_now().date()
+    carried = 0
+    if closing_status == 'finished' and (not user.class_credits_until or user.class_credits_until >= today):
+        # Clases de recuperación que dio el profesor y todavía no vencieron.
+        carried = max(int(user.class_credits or 0), 0)
+    MembershipContract.query.filter_by(user_id=user.id, status='current').update(
+        {MembershipContract.status: closing_status}, synchronize_session='fetch')
+    contract.status = 'current'
+    user.membership_type_id = contract.membership_type_id
+    user.plan = contract.name
+    user.plan_end_date = contract.ends_on
+    user.plan_status = 'inactive' if contract.ends_on < today else 'active'
+    user.class_credits = (contract.credits_left or 0) + carried
+    user.class_credits_total = (contract.credits_total or 0) + carried
+    user.class_credits_from = min(contract.starts_on, today) if carried else contract.starts_on
+    user.class_credits_until = contract.ends_on
+
+
+def start_due_contracts(user):
+    """Si ya empezó una renovación, la pone en curso. Un abono congelado no avanza."""
+    today = local_now().date()
+    if not user.id or user.plan_status == 'frozen':
+        return
+    due = MembershipContract.query.filter(
+        MembershipContract.user_id == user.id,
+        MembershipContract.status == 'upcoming',
+        MembershipContract.starts_on <= today,
+    )
+    if not due.first():
+        return
+    lock_for_booking(User, user.id)
+    for contract in due.populate_existing().order_by(MembershipContract.starts_on.asc()).all():
+        start_contract(user, contract)
+
+
+def move_plan_end(user, new_end):
+    """Cambia el vencimiento del contrato en curso y corre las renovaciones que quedarían superpuestas."""
+    if user.class_credits_until and user.class_credits_until == user.plan_end_date:
+        user.class_credits_until = new_end
+    user.plan_end_date = new_end
+    if not new_end:
+        return
+    contract = current_contract(user)
+    if contract:
+        contract.ends_on = new_end
+    pending = upcoming_contracts(user)
+    if pending and pending[0].starts_on <= new_end:
+        shift = new_end + timedelta(days=1) - pending[0].starts_on
+        for item in pending:
+            item.starts_on += shift
+            item.ends_on += shift
+
+
+def normalize_user_class_credits(user, check_contracts=True):
     if not user:
         return 0
+    if check_contracts:
+        start_due_contracts(user)
 
     credits = max(int(user.class_credits or 0), 0)
     total = max(int(user.class_credits_total or 0), 0)
@@ -589,6 +685,8 @@ def normalize_user_class_credits(user):
         total = credits
     user.class_credits_total = total
     today = local_now().date()
+    if user.plan_status == 'active' and user.plan_end_date and user.plan_end_date < today:
+        user.plan_status = 'inactive'
 
     if user.class_credits_until and today > user.class_credits_until:
         user.class_credits = 0
@@ -602,7 +700,7 @@ def normalize_user_class_credits(user):
 
 
 def user_has_unlimited_classes(user, today=None):
-    """True si el socio tiene un abono libre (sin tope de clases) vigente hoy."""
+    """True si el contrato en curso es libre (sin tope de clases) y cubre esa fecha."""
     if not user or not user.membership_type_id or user.plan_status != 'active':
         return False
     today = today or local_now().date()
@@ -610,41 +708,75 @@ def user_has_unlimited_classes(user, today=None):
         return False
     if user.class_credits_from and today < user.class_credits_from:
         return False
+    contract = current_contract(user)
+    if contract:
+        return contract.credits_total is None
     membership_type = db.session.get(MembershipType, user.membership_type_id)
     return bool(membership_type and membership_type.class_credits is None)
 
 
-def get_booking_error(user, class_date):
-    """Motivo por el que el socio no puede reservar una clase en class_date, o None."""
+def find_booking_credit(user, class_date):
+    """Devuelve (error, origen, renovación): con qué contrato se paga una clase en esa fecha."""
     normalize_user_class_credits(user)
-    return booking_error(
+    pending = upcoming_contracts(user)
+    renewal = next((c for c in pending if c.starts_on <= class_date <= c.ends_on), None)
+    if renewal and user.plan_status != 'frozen':
+        if renewal.credits_total is None:
+            return None, 'free', None
+        if (renewal.credits_left or 0) > 0:
+            return None, f'contract:{renewal.id}', renewal
+
+    unlimited = user_has_unlimited_classes(user, class_date)
+    error = booking_error(
         class_date,
         plan_status=user.plan_status,
         plan_end=user.plan_end_date,
         credits=int(user.class_credits or 0),
         credits_from=user.class_credits_from,
         credits_until=user.class_credits_until,
-        unlimited=user_has_unlimited_classes(user, class_date),
+        unlimited=unlimited,
     )
+    if not error:
+        return None, 'free' if unlimited else 'current', None
+    if user.plan_status != 'frozen':
+        if renewal:
+            error = 'Ya usaste todas las clases del abono que cubre esa fecha.'
+        elif pending and class_date > pending[-1].ends_on:
+            error = (f'Tu abono vence el {pending[-1].ends_on.strftime("%d/%m/%Y")}: '
+                     'no podés reservar clases posteriores a esa fecha.')
+    return error, None, None
+
+
+def get_booking_error(user, class_date):
+    """Motivo por el que el socio no puede reservar una clase en class_date, o None."""
+    return find_booking_credit(user, class_date)[0]
 
 
 def consume_user_class_credit(user, class_date):
-    """Descuenta la clase y devuelve None, o devuelve el motivo si el socio no puede reservar."""
-    error = get_booking_error(user, class_date)
+    """Descuenta la clase. Devuelve (error, origen); el origen se guarda en la reserva para devolverla."""
+    error, source, renewal = find_booking_credit(user, class_date)
     if error:
-        return error
-    if not user_has_unlimited_classes(user, class_date):
+        return error, None
+    if renewal:
+        renewal.credits_left -= 1
+    elif source == 'current':
         user.class_credits = int(user.class_credits or 0) - 1
-    return None
+    return None, source
 
 
-def refund_user_class_credit(user, class_date):
-    if user_has_unlimited_classes(user, class_date):
-        # Con abono libre la reserva no descontó nada: no hay crédito que devolver.
-        return int(user.class_credits or 0)
+def refund_user_class_credit(user, class_date, source=None):
+    """Devuelve la clase al contrato que la pagó."""
     normalize_user_class_credits(user)
+    if source == 'free' or (source is None and user_has_unlimited_classes(user, class_date)):
+        return
+    if source and source.startswith('contract:'):
+        contract = db.session.get(MembershipContract, int(source.split(':', 1)[1]))
+        if contract and contract.status == 'upcoming':
+            contract.credits_left = (contract.credits_left or 0) + 1
+            return
+        if not contract or contract.status != 'current':
+            return
     user.class_credits = max(int(user.class_credits or 0), 0) + 1
-    return user.class_credits
 
 
 def lock_for_booking(model, row_id):
@@ -694,8 +826,12 @@ def promote_next_waitlist_for_session(session_id):
         else:
             user_id = db.session.query(User.id).filter(User.email == booking.client_email).scalar()
         user = lock_for_booking(User, user_id) if user_id else None
-        if not user or consume_user_class_credit(user, session.starts_at.date()):
+        if not user:
             continue
+        error, source = consume_user_class_credit(user, session.starts_at.date())
+        if error:
+            continue
+        booking.credit_source = source
 
         booking.status = 'confirmed'
         booking.waitlist_position = None
@@ -886,10 +1022,8 @@ def login():
     if not user or not is_valid:
         return jsonify({'error': 'Credenciales inválidas'}), 401
     
-    previous_credits = int(user.class_credits or 0)
     current_credits = normalize_user_class_credits(user)
-    if previous_credits != current_credits:
-        db.session.commit()
+    db.session.commit()
 
     token = create_access_token(identity=str(user.id))
     
@@ -921,10 +1055,8 @@ def get_current_user():
     if not user:
         return jsonify({'error': 'Usuario no encontrado'}), 404
     
-    previous_credits = int(user.class_credits or 0)
     current_credits = normalize_user_class_credits(user)
-    if previous_credits != current_credits:
-        db.session.commit()
+    db.session.commit()
 
     return jsonify({
         'id': user.id,
@@ -1770,8 +1902,8 @@ def book_class_session_v1(session_id):
     if rule_error:
         return build_error_response(rule_error, 400, 'validation_error')
     if confirmed_bookings_count(session_id) < session.capacity:
-        consume_user_class_credit(user, class_date)
-        booking = ClassBooking(session_id=session_id, user_id=user.id, status='confirmed')
+        _error, source = consume_user_class_credit(user, class_date)
+        booking = ClassBooking(session_id=session_id, user_id=user.id, status='confirmed', credit_source=source)
     else:
         waitlist_position = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').count() + 1
         booking = ClassBooking(
@@ -1806,17 +1938,19 @@ def cancel_class_session_booking_v1(session_id):
     if not user:
         return build_error_response('Usuario no encontrado', 404, 'not_found')
 
+    user = lock_for_booking(User, user.id)
     booking = ClassBooking.query.filter_by(session_id=session_id, user_id=user.id).first()
     if not booking:
         return build_error_response('Reserva no encontrada', 404, 'not_found')
 
     session = ClassSession.query.get(session_id)
     was_confirmed = booking.status == 'confirmed'
+    credit_source = booking.credit_source
     db.session.delete(booking)
 
     refunded = False
     if was_confirmed and should_refund_credit_on_cancel(session):
-        refund_user_class_credit(user, session.starts_at.date())
+        refund_user_class_credit(user, session.starts_at.date(), credit_source)
         refunded = True
 
     if was_confirmed:
@@ -1902,12 +2036,13 @@ def get_invoices():
 @app.route('/api/invoices/<int:invoice_id>/retry-payment', methods=['POST'])
 @jwt_required()
 def retry_invoice_payment(invoice_id):
-    user = get_authenticated_user()
-    if not user:
-        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
 
-    invoice = Invoice.query.filter_by(id=invoice_id, user_id=user.id).first()
-    if not invoice:
+    invoice = db.session.get(Invoice, invoice_id)
+    user = db.session.get(User, invoice.user_id) if invoice and invoice.user_id else None
+    if not user or user.gym_settings_id != get_gym_settings_for_user(admin_user).id:
         return build_error_response('Factura no encontrada', 404, 'not_found')
 
     if invoice.status == 'paid':
@@ -1921,7 +2056,7 @@ def retry_invoice_payment(invoice_id):
     if not user.plan_end_date or user.plan_end_date < local_now().date():
         user.plan_end_date = local_now().date() + timedelta(days=30)
 
-    create_audit_log('invoice_payment_retry', 'invoice', invoice.id, actor_user_id=user.id)
+    create_audit_log('invoice_payment_retry', 'invoice', invoice.id, actor_user_id=admin_user.id)
     db.session.commit()
 
     return jsonify({
@@ -1933,53 +2068,11 @@ def retry_invoice_payment(invoice_id):
 
 
 @app.route('/api/billing/subscription/freeze', methods=['POST'])
-@jwt_required()
-def freeze_subscription():
-    user = get_authenticated_user()
-    if not user:
-        return build_error_response('Usuario no encontrado', 404, 'not_found')
-
-    data = request.json or {}
-    days = data.get('days', 7)
-    if not isinstance(days, int) or days <= 0 or days > 90:
-        return build_error_response('Cantidad de días inválida', 400, 'validation_error')
-
-    user.plan_status = 'frozen'
-    current_end = user.plan_end_date or local_now().date()
-    user.plan_end_date = current_end + timedelta(days=days)
-
-    create_audit_log('subscription_frozen', 'subscription', actor_user_id=user.id, detail=f'days={days}')
-    db.session.commit()
-
-    return jsonify({
-        'success': True,
-        'plan_status': user.plan_status,
-        'plan_end_date': user.plan_end_date.isoformat() if user.plan_end_date else None,
-    })
-
-
 @app.route('/api/billing/subscription/reactivate', methods=['POST'])
 @jwt_required()
-def reactivate_subscription():
-    user = get_authenticated_user()
-    if not user:
-        return build_error_response('Usuario no encontrado', 404, 'not_found')
-
-    if user.plan_status == 'active':
-        return jsonify({'success': True, 'message': 'La suscripción ya estaba activa'})
-
-    user.plan_status = 'active'
-    if not user.plan_end_date:
-        user.plan_end_date = local_now().date() + timedelta(days=30)
-
-    create_audit_log('subscription_reactivated', 'subscription', actor_user_id=user.id)
-    db.session.commit()
-
-    return jsonify({
-        'success': True,
-        'plan_status': user.plan_status,
-        'plan_end_date': user.plan_end_date.isoformat() if user.plan_end_date else None,
-    })
+def subscription_change_by_member():
+    # Congelar corre el vencimiento: lo hace el gimnasio desde la ficha (/api/v1/admin/members/<id>/freeze).
+    return build_error_response('Pedile al gimnasio que congele o reactive tu abono', 403, 'forbidden')
 
 
 @app.route('/api/plans', methods=['GET'])
@@ -2151,13 +2244,11 @@ def get_all_users():
         user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
 
     users = user_query.all()
-    credits_updated = False
+    with_due_contract = {row.user_id for row in MembershipContract.query.with_entities(MembershipContract.user_id).filter(
+        MembershipContract.status == 'upcoming', MembershipContract.starts_on <= local_now().date())}
     for user in users:
-        previous = int(user.class_credits or 0)
-        if normalize_user_class_credits(user) != previous:
-            credits_updated = True
-    if credits_updated:
-        db.session.commit()
+        normalize_user_class_credits(user, check_contracts=user.id in with_due_contract)
+    db.session.commit()
 
     gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
     return jsonify({
@@ -2638,6 +2729,7 @@ def _serialize_member_profile(member):
         return value.isoformat() if value else None
 
     membership_type = db.session.get(MembershipType, member.membership_type_id) if member.membership_type_id else None
+    pending = upcoming_contracts(member)
 
     return {
         'id': member.id,
@@ -2660,7 +2752,17 @@ def _serialize_member_profile(member):
         'class_credits_until': iso(member.class_credits_until),
         'classes_unlimited': user_has_unlimited_classes(member),
         'membership_type': _serialize_membership_type(membership_type) if membership_type else None,
-        'suggested_start_date': renewal_start(member.plan_end_date, local_now().date()).isoformat(),
+        'class_credits_from': iso(member.class_credits_from),
+        'upcoming_contracts': [{
+            'id': c.id,
+            'name': c.name,
+            'starts_on': iso(c.starts_on),
+            'ends_on': iso(c.ends_on),
+            'credits_total': c.credits_total,
+            'credits_left': c.credits_left,
+        } for c in pending],
+        'suggested_start_date': renewal_start(
+            pending[-1].ends_on if pending else member.plan_end_date, local_now().date()).isoformat(),
         'app_access_enabled': member.app_access_enabled is not False,
         'created_at': iso(member.created_at),
     }
@@ -2672,6 +2774,8 @@ def get_member_profile(member_id):
     _admin_user, member, error = _get_member_for_admin(member_id)
     if error:
         return error
+    normalize_user_class_credits(member)
+    db.session.commit()
     return jsonify({'success': True, 'member': _serialize_member_profile(member)})
 
 
@@ -2704,12 +2808,12 @@ def update_member_profile(member_id):
         return jsonify(payload), 400
 
     changed_fields = []
-    if 'plan_end_date' in changes and member.class_credits_until and member.class_credits_until == member.plan_end_date:
-        # Si el profesor corre el vencimiento, las clases del período vencen con el abono.
-        member.class_credits_until = changes['plan_end_date']
     for key, value in changes.items():
         if getattr(member, key) != value:
-            setattr(member, key, value)
+            if key == 'plan_end_date':
+                move_plan_end(member, value)
+            else:
+                setattr(member, key, value)
             changed_fields.append(key)
     if 'plan_end_date' in changed_fields:
         member.plan_status = plan_status_for(member.plan_end_date, member.plan_status)
@@ -2916,6 +3020,9 @@ def delete_membership_type(type_id):
     if members_count:
         return build_error_response(
             f'Hay {members_count} socio(s) con este abono: desactivalo en vez de eliminarlo', 409, 'conflict')
+    if MembershipContract.query.filter_by(membership_type_id=membership_type.id).first():
+        return build_error_response(
+            'Hay contratos registrados con este abono: desactivalo en vez de eliminarlo', 409, 'conflict')
     create_audit_log('membership_type_deleted', 'membership_type', entity_id=membership_type.id,
                      actor_user_id=admin_user.id, detail=f'name={membership_type.name}')
     db.session.delete(membership_type)
@@ -2952,26 +3059,119 @@ def assign_member_membership(member_id):
         return build_error_response(start_error, 400, 'validation_error')
     end = period_end(start, membership_type.duration_unit, membership_type.duration_count)
 
-    member.membership_type_id = membership_type.id
-    member.plan = membership_type.name
-    member.plan_end_date = end
-    # Asignar un abono descongela: es un período nuevo.
-    member.plan_status = 'inactive' if end < today else 'active'
+    member = lock_for_booking(User, member.id)
+    normalize_user_class_credits(member)
+    pending = upcoming_contracts(member)
+    if any(start <= c.ends_on and end >= c.starts_on for c in pending):
+        return build_error_response(
+            f'Ya hay una renovación del {pending[0].starts_on.strftime("%d/%m/%Y")} al '
+            f'{pending[-1].ends_on.strftime("%d/%m/%Y")}: empezá después o anulala primero', 409, 'conflict')
+
+    contract = MembershipContract(
+        user_id=member.id,
+        membership_type_id=membership_type.id,
+        name=membership_type.name,
+        price=membership_type.price,
+        starts_on=start,
+        ends_on=end,
+        credits_total=membership_type.class_credits,
+        credits_left=membership_type.class_credits,
+        status='upcoming',
+        created_by=admin_user.id,
+    )
+    db.session.add(contract)
+    db.session.flush()
+    plan_in_force = bool(member.plan_end_date and member.plan_end_date >= today)
+    if start > today and not (plan_in_force and start <= member.plan_end_date):
+        pass  # Empieza más adelante: queda en espera y no toca lo que el socio tiene hoy.
+    else:
+        # Dentro del período vigente lo reemplaza; si no había abono vigente, empieza uno nuevo.
+        start_contract(member, contract, closing_status='replaced' if plan_in_force else 'finished')
     if not member.membership_start:
         member.membership_start = start
-    # Libre: sin créditos (reservar no los consume). Con tope: el cupo del período.
-    credits = membership_type.class_credits or 0
-    member.class_credits = credits
-    member.class_credits_total = credits
-    member.class_credits_from = start
-    member.class_credits_until = end
 
     create_audit_log('member_membership_assigned', 'user', entity_id=member.id, actor_user_id=admin_user.id,
-                     detail=f'membership_type_id={membership_type.id};start={start.isoformat()};end={end.isoformat()}')
+                     detail=f'contract_id={contract.id};status={contract.status};membership_type_id={membership_type.id};start={start.isoformat()};end={end.isoformat()}')
     payload = {'success': True, 'member': _serialize_member_profile(member)}
     store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 200)
     db.session.commit()
     return jsonify(payload)
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/contracts/<int:contract_id>', methods=['DELETE'])
+@jwt_required()
+def cancel_upcoming_contract(member_id, contract_id):
+    """Anula una renovación que todavía no empezó."""
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    member = lock_for_booking(User, member.id)
+    normalize_user_class_credits(member)
+    contract = MembershipContract.query.filter_by(id=contract_id, user_id=member.id, status='upcoming').first()
+    if not contract:
+        return build_error_response('Renovación no encontrada', 404, 'not_found')
+    for model, owner in ((ClassBooking, ClassBooking.user_id == member.id),
+                         (PublicClassBooking, PublicClassBooking.client_email == member.email)):
+        # Las reservas de un abono libre no guardan el contrato: se buscan por fecha.
+        booked = (db.session.query(model.id).join(ClassSession, model.session_id == ClassSession.id)
+                  .filter(owner, model.status == 'confirmed',
+                          db.or_(model.credit_source == f'contract:{contract.id}',
+                                 db.and_(ClassSession.starts_at >= datetime.combine(contract.starts_on, datetime.min.time()),
+                                         ClassSession.starts_at < datetime.combine(contract.ends_on + timedelta(days=1), datetime.min.time())))))
+        if booked.first():
+            return build_error_response(
+                'El socio ya reservó clases de esa renovación: hay que cancelarlas primero', 409, 'conflict')
+    contract.status = 'cancelled'
+    create_audit_log('member_renewal_cancelled', 'membership_contract', entity_id=contract.id,
+                     actor_user_id=admin_user.id, detail=f'user_id={member.id}')
+    db.session.commit()
+    return jsonify({'success': True, 'member': _serialize_member_profile(member)})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/freeze', methods=['POST'])
+@jwt_required()
+def freeze_member_plan(member_id):
+    """Congela el abono y corre el vencimiento (y las renovaciones) esa cantidad de días."""
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    days = data.get('days')
+    if isinstance(days, bool) or not isinstance(days, int) or days <= 0 or days > 90:
+        return build_error_response('Los días deben ser un número entre 1 y 90', 400, 'validation_error')
+    member = lock_for_booking(User, member.id)
+    normalize_user_class_credits(member)
+    if member.plan_status == 'frozen':
+        return build_error_response('El abono ya está congelado', 400, 'validation_error')
+    if not member.plan_end_date or member.plan_end_date < local_now().date():
+        return build_error_response('El socio no tiene un abono vigente para congelar', 400, 'validation_error')
+
+    pending = upcoming_contracts(member)
+    for item in pending:
+        item.starts_on += timedelta(days=days)
+        item.ends_on += timedelta(days=days)
+    db.session.flush()
+    move_plan_end(member, member.plan_end_date + timedelta(days=days))
+    member.plan_status = 'frozen'
+    create_audit_log('subscription_frozen', 'user', entity_id=member.id, actor_user_id=admin_user.id, detail=f'days={days}')
+    db.session.commit()
+    return jsonify({'success': True, 'member': _serialize_member_profile(member)})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/reactivate', methods=['POST'])
+@jwt_required()
+def reactivate_member_plan(member_id):
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    member = lock_for_booking(User, member.id)
+    if member.plan_status != 'frozen':
+        return build_error_response('El abono no está congelado', 400, 'validation_error')
+    member.plan_status = plan_status_for(member.plan_end_date, 'active', local_now().date())
+    normalize_user_class_credits(member)
+    create_audit_log('subscription_reactivated', 'user', entity_id=member.id, actor_user_id=admin_user.id)
+    db.session.commit()
+    return jsonify({'success': True, 'member': _serialize_member_profile(member)})
 
 
 @app.route('/api/admin/dashboard', methods=['GET'])
@@ -3605,7 +3805,7 @@ def book_gym_class():
             booking.waitlist_position = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count() + 1
 
     if booking.status == 'confirmed':
-        consume_user_class_credit(user, class_date)
+        _error, booking.credit_source = consume_user_class_credit(user, class_date)
 
     db.session.add(booking)
     create_audit_log('public_class_booking_created', 'public_class_booking', actor_user_id=user.id, detail=f'session_id={booking.session_id};status={booking.status}')
@@ -3647,19 +3847,21 @@ def cancel_public_gym_class_booking(booking_id):
     if not user:
         return build_error_response('Usuario no encontrado', 404, 'not_found')
 
+    user = lock_for_booking(User, user.id)
     booking = PublicClassBooking.query.filter_by(id=booking_id, client_email=user.email).first()
     if not booking:
         return build_error_response('Reserva no encontrada', 404, 'not_found')
 
     session_id = booking.session_id
     was_confirmed = booking.status == 'confirmed'
+    credit_source = booking.credit_source
     session = ClassSession.query.get(session_id) if session_id else None
 
     db.session.delete(booking)
 
     refunded = False
     if was_confirmed and should_refund_credit_on_cancel(session):
-        refund_user_class_credit(user, session.starts_at.date())
+        refund_user_class_credit(user, session.starts_at.date(), credit_source)
         refunded = True
 
     if session_id and was_confirmed:

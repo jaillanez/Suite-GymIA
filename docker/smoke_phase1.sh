@@ -61,29 +61,26 @@ client_admin_code=$(curl -sS -o /tmp/gymia_phase1_client_admin.json -w "%{http_c
 [[ "$client_admin_code" == "403" ]] || fail "Client should not access admin users ($client_admin_code)"
 pass "Client blocked from admin endpoints"
 
-freeze_code=$(curl -sS -o /tmp/gymia_phase1_freeze.json -w "%{http_code}" \
+self_freeze_code=$(curl -sS -o /dev/null -w "%{http_code}" \
   -X POST "$BASE_URL/api/billing/subscription/freeze" \
-  -H "Authorization: Bearer $CLIENT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"days":7}') || fail "Freeze subscription network error"
-[[ "$freeze_code" == "200" ]] || fail "Freeze subscription failed ($freeze_code)"
+  -H "Authorization: Bearer $CLIENT_TOKEN" -H "Content-Type: application/json" -d '{"days":7}') || fail "Self freeze network error"
+[[ "$self_freeze_code" == "403" ]] || fail "Client should not freeze own subscription ($self_freeze_code)"
+pass "Client cannot freeze own subscription"
 
-frozen_status=$(python3 - <<'PY'
-import json
-from pathlib import Path
-print(json.loads(Path('/tmp/gymia_phase1_freeze.json').read_text()).get('plan_status',''))
-PY
-)
-[[ "$frozen_status" == "frozen" ]] || fail "Subscription was not frozen"
-pass "Subscription freeze"
+FREEZE_MEMBER_ID=$(python3 -c "import json;print(json.load(open('/tmp/gymia_phase1_client_register.json'))['user']['id'])")
+PLAN_END=$(python3 -c "from datetime import date,timedelta;print(date.today()+timedelta(days=30))")
+plan_code=$(curl -sS -o /dev/null -w "%{http_code}" -X PATCH "$BASE_URL/api/v1/admin/members/$FREEZE_MEMBER_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d "{\"plan_end_date\":\"$PLAN_END\"}") || fail "Set plan end network error"
+[[ "$plan_code" == "200" ]] || fail "Set plan end failed ($plan_code)"
 
-reactivate_code=$(curl -sS -o /tmp/gymia_phase1_reactivate.json -w "%{http_code}" \
-  -X POST "$BASE_URL/api/billing/subscription/reactivate" \
-  -H "Authorization: Bearer $CLIENT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{}') || fail "Reactivate subscription network error"
-[[ "$reactivate_code" == "200" ]] || fail "Reactivate subscription failed ($reactivate_code)"
-pass "Subscription reactivate"
+for action in freeze reactivate; do
+  action_code=$(curl -sS -o /tmp/gymia_phase1_plan.json -w "%{http_code}" -X POST "$BASE_URL/api/v1/admin/members/$FREEZE_MEMBER_ID/$action" \
+    -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d '{"days":7}') || fail "Admin $action network error"
+  [[ "$action_code" == "200" ]] || fail "Admin $action failed ($action_code)"
+  action_status=$(python3 -c "import json;print(json.load(open('/tmp/gymia_phase1_plan.json'))['member']['plan_status'])")
+  [[ "$action" == "freeze" && "$action_status" == "frozen" || "$action" == "reactivate" && "$action_status" == "active" ]] || fail "Admin $action left status $action_status"
+  pass "Admin subscription $action"
+done
 
 FUTURE_DATE=$(python3 - <<'PY'
 from datetime import datetime, timedelta
