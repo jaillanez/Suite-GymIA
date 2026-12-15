@@ -793,18 +793,21 @@ def consume_user_class_credit(user, class_date):
 
 
 def refund_user_class_credit(user, class_date, source=None):
-    """Devuelve la clase al contrato que la pagó."""
+    """Devuelve la clase al contrato que la pagó. Retorna False si no hay a dónde devolverla (libre o vencido)."""
     normalize_user_class_credits(user)
     if source == 'free' or (source is None and user_has_unlimited_classes(user, class_date)):
-        return
+        return False
     if source and source.startswith('contract:'):
         contract = db.session.get(MembershipContract, int(source.split(':', 1)[1]))
         if contract and contract.status == 'upcoming':
             contract.credits_left = (contract.credits_left or 0) + 1
-            return
+            return True
         if not contract or contract.status != 'current':
-            return
+            return False
+    if user.class_credits_until and local_now().date() > user.class_credits_until:
+        return False
     user.class_credits = max(int(user.class_credits or 0), 0) + 1
+    return True
 
 
 def active_branches(gym_settings_id):
@@ -832,10 +835,12 @@ def visible_branch_filter(user, gym_settings):
 
 def get_branch_error(user, session):
     """Motivo por el que el alumno no puede usar la sucursal de esa clase, o None."""
-    if not session or not session.branch_id or session.branch_id == user.branch_id:
+    user_gym = get_gym_settings_for_user(user)
+    if not session or not user_gym or session.gym_settings_id != user_gym.id:
+        return 'Esa clase no es de tu gimnasio.'
+    if not session.branch_id or session.branch_id == user.branch_id:
         return None
-    settings = db.session.get(GymSettings, session.gym_settings_id) if session.gym_settings_id else None
-    if settings and settings.members_can_use_all_branches:
+    if user_gym.members_can_use_all_branches:
         return None
     if not user.branch_id:
         return 'Todavía no tenés sucursal asignada: pedísela al gimnasio para poder reservar.'
@@ -864,6 +869,68 @@ def should_refund_credit_on_cancel(session):
     return can_cancel_without_penalty(session.starts_at, local_now(), allowed_hours)
 
 
+def find_session_booking(session_id, user):
+    """Reserva del alumno en la clase, venga de la app o de la computadora (son dos tablas)."""
+    booking = ClassBooking.query.filter_by(session_id=session_id, user_id=user.id).populate_existing().first()
+    if not booking and user.email:
+        booking = PublicClassBooking.query.filter_by(
+            session_id=session_id, client_email=user.email).populate_existing().first()
+    return booking
+
+
+def get_booking_member(booking):
+    """Alumno dueño de la reserva, bloqueado para tocarle las clases. None si la reserva no es de un usuario."""
+    if isinstance(booking, ClassBooking):
+        return lock_for_booking(User, booking.user_id)
+    user_id = db.session.query(User.id).filter(User.email == booking.client_email).scalar()
+    return lock_for_booking(User, user_id) if user_id else None
+
+
+def release_session_bookings(session):
+    """El gimnasio suspende la clase: borra las reservas y devuelve las clases. Retorna los alumnos a avisar."""
+    session = lock_for_booking(ClassSession, session.id)
+    bookings = [b for model in (ClassBooking, PublicClassBooking)
+                for b in model.query.filter_by(session_id=session.id).order_by(model.id).all()]
+    affected = []
+    for booking in bookings:
+        member = get_booking_member(booking)
+        refunded = False
+        if member and booking.status == 'confirmed':
+            refunded = refund_user_class_credit(member, session.starts_at.date(), booking.credit_source)
+        affected.append({
+            'member_id': member.id if member else None,
+            'name': f"{member.name} {member.last_name or ''}".strip() if member else booking.client_name,
+            'phone': member.phone if member else booking.client_phone,
+            'starts_at': session.starts_at.isoformat(),
+            'credit_refunded': refunded,
+        })
+        db.session.delete(booking)
+    db.session.flush()
+    return affected
+
+
+def relink_public_bookings(member, old_email):
+    """Las reservas de la app se vinculan por email: si el gimnasio lo cambia, tienen que seguir al alumno."""
+    for booking in PublicClassBooking.query.filter_by(client_email=old_email).all():
+        if member.email:
+            booking.client_email = member.email
+        elif booking.session_id:
+            if not ClassBooking.query.filter_by(session_id=booking.session_id, user_id=member.id).first():
+                db.session.add(ClassBooking(
+                    session_id=booking.session_id, user_id=member.id, status=booking.status,
+                    waitlist_position=booking.waitlist_position, credit_source=booking.credit_source,
+                    created_at=booking.created_at))
+            db.session.delete(booking)
+
+
+def refresh_class_credits(users):
+    """Pone al día clases y contratos de una lista, consultando contratos solo de quien tiene uno por empezar."""
+    with_due_contract = {row.user_id for row in MembershipContract.query.with_entities(MembershipContract.user_id).filter(
+        MembershipContract.status == 'upcoming', MembershipContract.starts_on <= local_now().date())}
+    for user in users:
+        normalize_user_class_credits(user, check_contracts=user.id in with_due_contract)
+
+
 def resequence_public_waitlist(session_id):
     waiting = PublicClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(PublicClassBooking.waitlist_position.asc(), PublicClassBooking.created_at.asc()).all()
     for index, item in enumerate(waiting, start=1):
@@ -875,8 +942,11 @@ def promote_next_waitlist_for_session(session_id):
 
     Quien ya no puede reservar (sin clases, abono vencido o congelado) se saltea y sigue en espera.
     """
-    session = ClassSession.query.get(session_id)
-    if not session or not session.starts_at or session.starts_at <= local_now():
+    # El bloqueo evita que dos cancelaciones simultáneas confirmen (y cobren) dos veces a la misma persona.
+    session = lock_for_booking(ClassSession, session_id)
+    if not session or not session.starts_at or session.starts_at <= local_now() or session.is_active is False:
+        return None
+    if confirmed_bookings_count(session_id) >= session.capacity:
         return None
 
     waiting = [('member', b) for b in ClassBooking.query.filter_by(session_id=session_id, status='waitlist').all()]
@@ -1508,6 +1578,8 @@ def get_schedules():
             'segment': segment,
             'source': 'member_booking',
             '_key': f'session:{session.id}',
+            'session_id': session.id,
+            'refund_on_cancel': should_refund_credit_on_cancel(session),
             'branch_name': branch_names.get(session.branch_id),
             '_priority': rank,
         })
@@ -1538,6 +1610,8 @@ def get_schedules():
             'segment': segment,
             'source': 'public_booking',
             '_key': f'session:{session.id}',
+            'session_id': session.id,
+            'refund_on_cancel': should_refund_credit_on_cancel(session),
             'branch_name': branch_names.get(session.branch_id),
             '_priority': rank,
         })
@@ -1567,6 +1641,8 @@ def get_schedules():
             'segment': item.get('segment'),
             'source': item.get('source'),
             'branch_name': item.get('branch_name'),
+            'session_id': item.get('session_id'),
+            'refund_on_cancel': item.get('refund_on_cancel'),
         }
 
     return jsonify({
@@ -1792,20 +1868,24 @@ def list_class_sessions():
     return jsonify({'sessions': payload})
 
 
+def _get_session_for_admin(session_id):
+    """Devuelve (admin, clase, None) o (None, None, respuesta_error). 404 también para clases de otro gimnasio."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return None, None, forbidden
+    session = db.session.get(ClassSession, session_id)
+    if not session or session.gym_settings_id != get_gym_settings_for_user(admin_user).id:
+        return None, None, build_error_response('Clase no encontrada', 404, 'not_found')
+    return admin_user, session, None
+
+
 @app.route('/api/v1/operations/class-sessions/<int:session_id>', methods=['PUT'])
 @jwt_required()
 def update_class_session(session_id):
-    user, forbidden = get_role_or_403({'admin'})
-    if forbidden:
-        return forbidden
-
-    session = ClassSession.query.get(session_id)
-    if not session:
-        return build_error_response('Clase no encontrada', 404, 'not_found')
-
+    user, session, error = _get_session_for_admin(session_id)
+    if error:
+        return error
     gym_settings = get_gym_settings_for_user(user)
-    if gym_settings and session.gym_settings_id and session.gym_settings_id != gym_settings.id:
-        return build_error_response('No podés editar una clase de otro gimnasio', 403, 'forbidden')
 
     data = request.json or {}
     starts_at = parse_iso_datetime(data.get('starts_at'))
@@ -1866,6 +1946,8 @@ def update_class_session(session_id):
     # If this session belongs to a recurring series, apply edits to the series moving forward.
     if session.recurrence_id:
         rule = ClassRecurrenceRule.query.get(int(session.recurrence_id))
+        # Solo si se activa o desactiva la serie: si no, editarla revivía las fechas suspendidas.
+        active_changed = not rule or bool(rule.is_active) != bool(session.is_active)
         if rule:
             rule.class_type = session.class_type
             rule.instructor = session.instructor
@@ -1883,7 +1965,7 @@ def update_class_session(session_id):
             'room': session.room,
             'branch_id': session.branch_id,
             'capacity': session.capacity,
-            'is_active': bool(session.is_active),
+            **({'is_active': bool(session.is_active)} if active_changed else {}),
         }, synchronize_session=False)
 
     db.session.commit()
@@ -1908,49 +1990,45 @@ def update_class_session(session_id):
 @app.route('/api/v1/operations/class-sessions/<int:session_id>', methods=['DELETE'])
 @jwt_required()
 def delete_class_session(session_id):
-    user, forbidden = get_role_or_403({'admin'})
-    if forbidden:
-        return forbidden
+    """Elimina la clase y devuelve las clases a los anotados.
 
-    session = ClassSession.query.get(session_id)
-    if not session:
-        return build_error_response('Clase no encontrada', 404, 'not_found')
+    En una serie semanal detiene la repetición desde esa fecha; con ?scope=single suspende solo esa fecha.
+    """
+    user, session, error = _get_session_for_admin(session_id)
+    if error:
+        return error
+    if session.starts_at <= local_now():
+        return build_error_response('La clase ya empezó: no se puede eliminar', 400, 'validation_error')
 
-    gym_settings = get_gym_settings_for_user(user)
-    if gym_settings and session.gym_settings_id and session.gym_settings_id != gym_settings.id:
-        return build_error_response('No podés eliminar una clase de otro gimnasio', 403, 'forbidden')
+    single = request.args.get('scope') == 'single'
+    affected = release_session_bookings(session)
+    if session.recurrence_id and single:
+        # Se conserva la fila inactiva: si se borrara, la serie la volvería a generar.
+        session.is_active = False
+    else:
+        if session.recurrence_id:
+            rule = db.session.get(ClassRecurrenceRule, int(session.recurrence_id))
+            if rule:
+                rule.is_active = False
+            later = ClassSession.query.filter(
+                ClassSession.recurrence_id == session.recurrence_id,
+                ClassSession.starts_at > session.starts_at,
+            ).order_by(ClassSession.starts_at).all()
+            for item in later:
+                affected += release_session_bookings(item)
+                item.is_active = False
+        db.session.delete(session)
 
-    member_deleted = ClassBooking.query.filter_by(session_id=session.id).delete(synchronize_session=False)
-    public_deleted = PublicClassBooking.query.filter_by(session_id=session.id).delete(synchronize_session=False)
-
-    # If this session is part of a recurring series, disable the series and all future occurrences.
-    if session.recurrence_id:
-        rule = ClassRecurrenceRule.query.get(int(session.recurrence_id))
-        if rule:
-            rule.is_active = False
-        db.session.query(ClassSession).filter(
-            ClassSession.recurrence_id == session.recurrence_id,
-            ClassSession.starts_at >= session.starts_at,
-        ).update({'is_active': False}, synchronize_session=False)
-
-    db.session.delete(session)
-    db.session.commit()
+    refunded = sum(1 for item in affected if item['credit_refunded'])
     create_audit_log(
-        'class_session_deleted',
+        'class_session_suspended' if single else 'class_session_deleted',
         'class_session',
         session_id,
         actor_user_id=user.id,
-        detail=f'forced=true;member_bookings_deleted={member_deleted};public_bookings_deleted={public_deleted}',
+        detail=f'bookings_released={len(affected)};credits_refunded={refunded}',
     )
     db.session.commit()
-    return jsonify({
-        'success': True,
-        'deleted': {
-            'class_session_id': session_id,
-            'member_bookings': member_deleted,
-            'public_bookings': public_deleted,
-        },
-    })
+    return jsonify({'success': True, 'affected': affected, 'credits_refunded': refunded})
 
 
 @app.route('/api/v1/operations/class-sessions/<int:session_id>/book', methods=['POST'])
@@ -1974,10 +2052,10 @@ def book_class_session_v1(session_id):
         return build_error_response('La clase ya empezó', 400, 'validation_error')
 
     user_gym = get_gym_settings_for_user(user)
-    if user_gym and session.gym_settings_id and session.gym_settings_id != user_gym.id:
+    if not user_gym or session.gym_settings_id != user_gym.id:
         return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
 
-    existing = ClassBooking.query.filter_by(session_id=session_id, user_id=user.id).first()
+    existing = find_session_booking(session_id, user)
     if existing:
         payload = {
             'success': True,
@@ -2034,33 +2112,193 @@ def cancel_class_session_booking_v1(session_id):
     user = get_authenticated_user()
     if not user:
         return build_error_response('Usuario no encontrado', 404, 'not_found')
-
-    user = lock_for_booking(User, user.id)
-    booking = ClassBooking.query.filter_by(session_id=session_id, user_id=user.id).first()
+    session = lock_for_booking(ClassSession, session_id)
+    booking = find_session_booking(session_id, user) if session else None
     if not booking:
         return build_error_response('Reserva no encontrada', 404, 'not_found')
+    return _cancel_own_booking(user, booking, session, 'class_session_booking_cancelled')
 
-    session = ClassSession.query.get(session_id)
-    was_confirmed = booking.status == 'confirmed'
-    credit_source = booking.credit_source
+
+def _cancel_own_booking(user, booking, session, action):
+    if session and session.starts_at <= local_now():
+        return build_error_response('La clase ya empezó: no se puede cancelar', 400, 'validation_error')
+    user = lock_for_booking(User, user.id)
+    booking_id, was_confirmed, credit_source = booking.id, booking.status == 'confirmed', booking.credit_source
     db.session.delete(booking)
+    db.session.flush()
 
     refunded = False
     if was_confirmed and should_refund_credit_on_cancel(session):
         refund_user_class_credit(user, session.starts_at.date(), credit_source)
         refunded = True
-
-    if was_confirmed:
-        promote_next_waitlist_for_session(session_id)
+    if was_confirmed and session:
+        promote_next_waitlist_for_session(session.id)
 
     create_audit_log(
-        'class_session_booking_cancelled',
+        action,
         'class_booking',
+        entity_id=booking_id,
         actor_user_id=user.id,
-        detail=f'session_id={session_id};credit_refunded={refunded}',
+        detail=f'session_id={session.id if session else None};credit_refunded={refunded}',
     )
     db.session.commit()
-    return jsonify({'success': True, 'credit_refunded': refunded})
+    return jsonify({'success': True, 'credit_refunded': refunded, 'was_confirmed': was_confirmed})
+
+
+# --- Turnos desde la computadora (gimnasio) ---
+
+@app.route('/api/v1/admin/class-sessions', methods=['GET'])
+@jwt_required()
+def list_day_classes_for_admin():
+    """Clases de un día con sus anotados y la lista de espera."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    raw_day = request.args.get('date')
+    day = parse_iso_date(raw_day) if raw_day else local_now().date()
+    if not day:
+        return build_error_response('Fecha inválida', 400, 'validation_error')
+    materialize_recurring_class_sessions(gym_settings.id, 84)
+
+    start = datetime.combine(day, datetime.min.time())
+    sessions = ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym_settings.id,
+        ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= start,
+        ClassSession.starts_at < start + timedelta(days=1),
+    ).order_by(ClassSession.starts_at, ClassSession.id).all()
+    ids = [item.id for item in sessions]
+
+    member_rows = ClassBooking.query.filter(ClassBooking.session_id.in_(ids)).all()
+    public_rows = PublicClassBooking.query.filter(PublicClassBooking.session_id.in_(ids)).all()
+    users = User.query.filter(db.or_(
+        User.id.in_([b.user_id for b in member_rows]),
+        User.email.in_([b.client_email for b in public_rows]),
+    )).all()
+    refresh_class_credits(users)
+    by_id = {u.id: u for u in users}
+    by_email = {u.email: u for u in users if u.email}
+
+    by_session = {}
+    rows = [('member', b, by_id.get(b.user_id)) for b in member_rows]
+    rows += [('public', b, by_email.get(b.client_email)) for b in public_rows]
+    rows.sort(key=lambda row: (row[1].created_at or datetime.min, row[1].id))
+    for kind, booking, member in rows:
+        by_session.setdefault(booking.session_id, []).append({
+            'id': booking.id,
+            'kind': kind,
+            'status': booking.status,
+            'member_id': member.id if member else None,
+            'name': f"{member.name} {member.last_name or ''}".strip() if member else booking.client_name,
+            'phone': (member.phone if member else None) or getattr(booking, 'client_phone', None),
+            'unlimited': user_has_unlimited_classes(member, day) if member else False,
+            'classes_left': int(member.class_credits or 0) if member else None,
+            'uses_class': booking.credit_source != 'free',
+        })
+
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    now = local_now()
+    payload = [{
+        'id': item.id,
+        'class_type': item.class_type,
+        'instructor': item.instructor,
+        'room': item.room,
+        'starts_at': item.starts_at.isoformat(),
+        'started': item.starts_at <= now,
+        'refund_by_rule': should_refund_credit_on_cancel(item),
+        'recurrence_id': item.recurrence_id,
+        'branch_id': item.branch_id,
+        'branch_name': branch_names.get(item.branch_id),
+        'capacity': item.capacity,
+        'bookings': [b for b in by_session.get(item.id, []) if b['status'] == 'confirmed'],
+        'waitlist': [b for b in by_session.get(item.id, []) if b['status'] == 'waitlist'],
+    } for item in sessions]
+    db.session.commit()
+    return jsonify({'date': day.isoformat(), 'today': now.date().isoformat(), 'sessions': payload})
+
+
+@app.route('/api/v1/admin/class-sessions/<int:session_id>/bookings', methods=['POST'])
+@jwt_required()
+def book_class_for_member(session_id):
+    admin_user, session, error = _get_session_for_admin(session_id)
+    if error:
+        return error
+    endpoint = f'/api/v1/admin/class-sessions/{session_id}/bookings'
+    replay, idempotency_key = replay_idempotent_response(endpoint, admin_user.id)
+    if replay:
+        return replay
+    member_id = (request.get_json(silent=True) or {}).get('member_id')
+    if not isinstance(member_id, int) or isinstance(member_id, bool):
+        return build_error_response('Elegí un alumno', 400, 'validation_error')
+    _admin, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+
+    session = lock_for_booking(ClassSession, session_id)
+    if not session or session.is_active is False:
+        return build_error_response('La clase ya no está disponible', 409, 'conflict')
+    now = local_now()
+    class_date = session.starts_at.date()
+    # El mismo día se puede anotar a quien llegó con la clase empezada.
+    if class_date < now.date():
+        return build_error_response('La clase es de un día anterior', 400, 'validation_error')
+    member = lock_for_booking(User, member.id)
+    if find_session_booking(session_id, member):
+        return build_error_response('El alumno ya está anotado en esta clase', 409, 'conflict')
+    reason = get_branch_error(member, session) or get_booking_error(member, class_date)
+    if reason:
+        return build_error_response(f'No se puede anotar. Motivo que ve el alumno: «{reason}»', 400, 'validation_error')
+
+    booking = ClassBooking(session_id=session_id, user_id=member.id, status='confirmed')
+    if confirmed_bookings_count(session_id) < session.capacity:
+        _error, booking.credit_source = consume_user_class_credit(member, class_date)
+    elif session.starts_at <= now:
+        return build_error_response('La clase está completa', 409, 'conflict')
+    else:
+        booking.status = 'waitlist'
+        booking.waitlist_position = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').count() + 1
+    db.session.add(booking)
+    db.session.flush()
+    create_audit_log('class_booked_by_gym', 'class_booking', entity_id=booking.id, actor_user_id=admin_user.id,
+                     detail=f'session_id={session_id};user_id={member.id};status={booking.status}')
+    payload = {'success': True, 'booking': {
+        'id': booking.id, 'kind': 'member', 'session_id': session_id, 'member_id': member.id, 'status': booking.status}}
+    store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 201)
+    db.session.commit()
+    return jsonify(payload), 201
+
+
+@app.route('/api/v1/admin/class-sessions/<int:session_id>/bookings/<kind>/<int:booking_id>', methods=['DELETE'])
+@jwt_required()
+def cancel_member_booking(session_id, kind, booking_id):
+    """El gimnasio anula un turno y decide si devuelve la clase (?refund=true|false), también con la clase ya dada."""
+    admin_user, session, error = _get_session_for_admin(session_id)
+    if error:
+        return error
+    refund = request.args.get('refund')
+    if refund not in ('true', 'false'):
+        return build_error_response('Indicá si se devuelve la clase', 400, 'validation_error')
+    model = {'member': ClassBooking, 'public': PublicClassBooking}.get(kind)
+    session = lock_for_booking(ClassSession, session_id)
+    booking = (model.query.filter_by(id=booking_id, session_id=session_id).populate_existing().first()
+               if model and session else None)
+    if not booking:
+        return build_error_response('Turno no encontrado', 404, 'not_found')
+
+    member = get_booking_member(booking)
+    was_confirmed, credit_source = booking.status == 'confirmed', booking.credit_source
+    db.session.delete(booking)
+    db.session.flush()
+    refunded = False
+    if was_confirmed and refund == 'true' and member:
+        refunded = refund_user_class_credit(member, session.starts_at.date(), credit_source)
+    promoted = promote_next_waitlist_for_session(session_id) if was_confirmed else None
+    create_audit_log('class_booking_cancelled_by_gym', 'class_booking', entity_id=booking_id, actor_user_id=admin_user.id,
+                     detail=f'session_id={session_id};user_id={member.id if member else None};'
+                            f'refund_requested={refund};credit_refunded={refunded}')
+    db.session.commit()
+    return jsonify({'success': True, 'credit_refunded': refunded, 'waitlist_promoted': bool(promoted)})
 
 
 @app.route('/api/access/qr', methods=['GET'])
@@ -2341,10 +2579,7 @@ def get_all_users():
         user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
 
     users = user_query.all()
-    with_due_contract = {row.user_id for row in MembershipContract.query.with_entities(MembershipContract.user_id).filter(
-        MembershipContract.status == 'upcoming', MembershipContract.starts_on <= local_now().date())}
-    for user in users:
-        normalize_user_class_credits(user, check_contracts=user.id in with_due_contract)
+    refresh_class_credits(users)
     db.session.commit()
 
     gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
@@ -2931,6 +3166,7 @@ def update_member_profile(member_id):
         return jsonify(payload), 400
 
     changed_fields = []
+    old_email = member.email
     for key, value in changes.items():
         if getattr(member, key) != value:
             if key == 'plan_end_date':
@@ -2940,6 +3176,8 @@ def update_member_profile(member_id):
             changed_fields.append(key)
     if 'plan_end_date' in changed_fields:
         member.plan_status = plan_status_for(member.plan_end_date, member.plan_status)
+    if 'email' in changed_fields and old_email:
+        relink_public_bookings(member, old_email)
     if 'email' in changed_fields and not member.email:
         # Sin email no hay forma de iniciar sesión.
         member.app_access_enabled = False
@@ -3475,11 +3713,12 @@ def get_admin_dashboard():
 
     cancellation_since = datetime.utcnow() - timedelta(days=30)
     cancellation_query = AuditLog.query.filter(
-        AuditLog.action.in_(['class_session_booking_cancelled', 'public_class_booking_cancelled']),
+        AuditLog.action.in_(['class_session_booking_cancelled', 'public_class_booking_cancelled', 'class_booking_cancelled_by_gym']),
         AuditLog.created_at >= cancellation_since,
     )
     if gym_settings:
-        cancellation_query = cancellation_query.join(User, AuditLog.actor_user_id == User.id).filter(User.gym_settings_id == gym_settings.id)
+        cancellation_query = cancellation_query.join(User, AuditLog.actor_user_id == User.id).filter(
+            db.or_(User.gym_settings_id == gym_settings.id, User.id == gym_settings.admin_id))
 
     cancelled_bookings_30d = cancellation_query.count()
 
@@ -3988,11 +4227,11 @@ def book_gym_class():
         return build_error_response('Usuario no encontrado', 404, 'not_found')
 
     data = request.json or {}
-    session_id = data.get('session_id')
-    class_type = data.get('class_type')
-    day = data.get('day')
-    time = data.get('time')
-    subdomain = (data.get('subdomain') or '').strip().lower()
+    # La clase siempre se identifica por id: con tipo/día/hora sueltos no se podían controlar cupo ni sucursal.
+    try:
+        session_id = int(data.get('session_id'))
+    except (TypeError, ValueError):
+        return build_error_response('Elegí una clase', 400, 'validation_error')
     client_name = (data.get('client_name') or f"{user.name} {user.last_name or ''}").strip()
     client_email = user.email
     client_phone = data.get('client_phone')
@@ -4000,47 +4239,38 @@ def book_gym_class():
     replay, idempotency_key = replay_idempotent_response('/api/gym/classes/book', user_id)
     if replay:
         return replay
-    
-    settings = get_gym_settings_for_subdomain(subdomain) if subdomain else None
-    gym_settings_id = settings.id if settings else None
 
-    # When booking by session_id, derive day/time/type from the session itself.
-    session = None
-    if session_id:
-        session = lock_for_booking(ClassSession, int(session_id))
-        if not session or not session.starts_at:
-            return build_error_response('Clase no encontrada', 404, 'not_found')
+    session = lock_for_booking(ClassSession, session_id)
+    if not session or not session.starts_at:
+        return build_error_response('Clase no encontrada', 404, 'not_found')
+    # El gimnasio sale del usuario, no del subdominio que manda el navegador.
+    user_gym = get_gym_settings_for_user(user)
+    if not user_gym or session.gym_settings_id != user_gym.id:
+        return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
+    if getattr(session, 'is_active', True) is False:
+        return build_error_response('La clase está deshabilitada', 400, 'validation_error')
+    if session.starts_at <= local_now():
+        return build_error_response('La clase ya empezó', 400, 'validation_error')
 
-        if getattr(session, 'is_active', True) is False:
-            return build_error_response('La clase está deshabilitada', 400, 'validation_error')
-        if session.starts_at <= local_now():
-            return build_error_response('La clase ya empezó', 400, 'validation_error')
-
-        if gym_settings_id and session.gym_settings_id and session.gym_settings_id != gym_settings_id:
-            return build_error_response('No podés reservar una clase de otro gimnasio', 403, 'forbidden')
-
-        class_type = session.class_type
-        day = session.starts_at.date().isoformat()
-        time = session.starts_at.strftime('%H:%M')
-        if not gym_settings_id:
-            gym_settings_id = session.gym_settings_id
-
-    if not all([class_type, day, time, client_name, client_email]):
+    gym_settings_id = session.gym_settings_id
+    class_type = session.class_type
+    day = session.starts_at.date().isoformat()
+    time = session.starts_at.strftime('%H:%M')
+    if not client_name or not client_email:
         return build_error_response('Datos incompletos', 400, 'validation_error')
 
-    duplicate_query = PublicClassBooking.query.filter(PublicClassBooking.client_email == client_email)
-    if session_id:
-        duplicate_query = duplicate_query.filter(PublicClassBooking.session_id == int(session_id))
-    else:
-        duplicate_query = duplicate_query.filter(
-            PublicClassBooking.day == str(day),
-            PublicClassBooking.time == time,
-            PublicClassBooking.class_type == class_type,
-        )
-    if gym_settings_id:
-        duplicate_query = duplicate_query.filter(PublicClassBooking.gym_settings_id == gym_settings_id)
-
+    duplicate_query = PublicClassBooking.query.filter_by(client_email=client_email, session_id=session_id)
     duplicate_booking = duplicate_query.first()
+    if not duplicate_booking:
+        # Puede haberlo anotado el gimnasio desde la computadora.
+        gym_booking = ClassBooking.query.filter_by(session_id=session.id, user_id=user.id).first()
+        if gym_booking:
+            return jsonify({
+                'success': True,
+                'duplicate': True,
+                'booking': {'id': gym_booking.id, 'session_id': session.id, 'status': gym_booking.status},
+                'message': f'Ya estás en la lista de {class_type} el {day} a las {time}',
+            }), 200
     if duplicate_booking:
         duplicate_payload = {
             'id': duplicate_booking.id,
@@ -4061,14 +4291,14 @@ def book_gym_class():
             'message': f'Ya tenías una reserva confirmada para {class_type} el {day} a las {time}'
         }), 200
     
-    class_date = session.starts_at.date() if session else (parse_iso_date(day) or local_now().date())
+    class_date = session.starts_at.date()
     user = lock_for_booking(User, user.id)
     rule_error = get_branch_error(user, session) or get_booking_error(user, class_date)
     if rule_error:
         return build_error_response(rule_error, 400, 'validation_error')
 
     booking = PublicClassBooking(
-        session_id=int(session_id) if session_id else None,
+        session_id=session_id,
         class_type=class_type,
         day=str(day),
         time=time,
@@ -4079,13 +4309,9 @@ def book_gym_class():
         gym_settings_id=gym_settings_id,
     )
 
-    if session_id:
-        if not booking.gym_settings_id:
-            booking.gym_settings_id = session.gym_settings_id if session else booking.gym_settings_id
-
-        if confirmed_bookings_count(session.id) >= session.capacity:
-            booking.status = 'waitlist'
-            booking.waitlist_position = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count() + 1
+    if confirmed_bookings_count(session.id) >= session.capacity:
+        booking.status = 'waitlist'
+        booking.waitlist_position = PublicClassBooking.query.filter_by(session_id=session.id, status='waitlist').count() + 1
 
     if booking.status == 'confirmed':
         _error, booking.credit_source = consume_user_class_credit(user, class_date)
@@ -4130,34 +4356,14 @@ def cancel_public_gym_class_booking(booking_id):
     if not user:
         return build_error_response('Usuario no encontrado', 404, 'not_found')
 
-    user = lock_for_booking(User, user.id)
     booking = PublicClassBooking.query.filter_by(id=booking_id, client_email=user.email).first()
+    session = None
+    if booking and booking.session_id:
+        session = lock_for_booking(ClassSession, booking.session_id)
+        booking = PublicClassBooking.query.filter_by(id=booking_id, client_email=user.email).populate_existing().first()
     if not booking:
         return build_error_response('Reserva no encontrada', 404, 'not_found')
-
-    session_id = booking.session_id
-    was_confirmed = booking.status == 'confirmed'
-    credit_source = booking.credit_source
-    session = ClassSession.query.get(session_id) if session_id else None
-
-    db.session.delete(booking)
-
-    refunded = False
-    if was_confirmed and should_refund_credit_on_cancel(session):
-        refund_user_class_credit(user, session.starts_at.date(), credit_source)
-        refunded = True
-
-    if session_id and was_confirmed:
-        promote_next_waitlist_for_session(session_id)
-
-    create_audit_log(
-        'public_class_booking_cancelled',
-        'public_class_booking',
-        actor_user_id=user.id,
-        detail=f'booking_id={booking_id};session_id={session_id};credit_refunded={refunded}',
-    )
-    db.session.commit()
-    return jsonify({'success': True, 'credit_refunded': refunded})
+    return _cancel_own_booking(user, booking, session, 'public_class_booking_cancelled')
 
 
 @app.route('/<subdomain>', methods=['GET'])

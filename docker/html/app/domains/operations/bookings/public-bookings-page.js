@@ -1,5 +1,6 @@
-import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
+import { apiCall, apiPublicCall } from "../../../infrastructure/http/api-client.js";
 import { clearSession, getToken } from "../../../core/auth/session.js";
+import { cancelBookingQuestion } from "../../../core/bookings/cancel-question.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
 
@@ -650,7 +651,12 @@ async function renderTurnosFeature() {
             <strong>${escapeHtml(schedule.class_type)}</strong>
             <span>${escapeHtml(new Date(schedule.date).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short", hour12: false }))} · ${escapeHtml(schedule.instructor || "Instructor por definir")} · ${escapeHtml(schedule.room || "Sala")}${schedule.branch_name ? ` · 📍 ${escapeHtml(schedule.branch_name)}` : ""}</span>
           </div>
-          <span style="white-space:nowrap; padding:4px 10px; border-radius:20px; font-size:11px; font-weight:700; background:${meta.bg}; color:${meta.color};">${meta.label}</span>
+          <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+            <span style="white-space:nowrap; padding:4px 10px; border-radius:20px; font-size:11px; font-weight:700; background:${meta.bg}; color:${meta.color};">${meta.label}</span>
+            ${schedule.session_id && schedule.segment === "upcoming"
+              ? `<button type="button" data-cancel-session="${escapeHtml(schedule.session_id)}" style="padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--danger); font:inherit; font-size:12px; font-weight:600; cursor:pointer;">Cancelar</button>`
+              : ""}
+          </div>
         </div>
       `;
     })
@@ -677,6 +683,23 @@ async function renderTurnosFeature() {
       </div>
     </div>
   `);
+
+  document.querySelectorAll("[data-cancel-session]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const schedule = upcomingSchedules.find((item) => String(item.session_id) === button.dataset.cancelSession);
+      if (!confirm(cancelBookingQuestion(schedule))) {
+        return;
+      }
+      button.disabled = true;
+      const response = await apiCall(`/v1/operations/class-sessions/${encodeURIComponent(button.dataset.cancelSession)}/book`, { method: "DELETE" });
+      if (!response?.success) {
+        button.disabled = false;
+        alert(response?.error || "No se pudo cancelar el turno.");
+        return;
+      }
+      renderTurnosFeature();
+    });
+  });
 }
 
 async function renderPerfilFeature() {

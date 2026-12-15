@@ -13,6 +13,7 @@ export const PAGE_ACCESS_RULES = {
   perfil: ['cliente'],
   'admin-dashboard': ['admin'],
   'admin-users': ['admin'],
+  'admin-bookings': ['admin'],
   'admin-memberships': ['admin'],
   'admin-invoices': ['admin'],
   'admin-schedules': ['admin'],

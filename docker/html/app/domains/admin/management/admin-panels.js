@@ -1,3 +1,4 @@
+import { describeAffected } from "./class-bookings.js";
 import { escapeHtml } from "../../../core/security/html.js";
 import { mountMemberImport } from "./member-import.js";
 import { createMemberProfileHandlers } from "./member-profile.js";
@@ -453,8 +454,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         }
 
         const confirmed = window.confirm(session.recurrence_id
-          ? `¿Detener la repetición de ${session.class_type} a partir de ${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}?`
-          : `¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })})?`);
+          ? `¿Detener la repetición de ${session.class_type} a partir de ${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}? Se anulan los turnos desde esa fecha y se devuelven las clases.`
+          : `¿Eliminar la clase ${session.class_type} (${new Date(session.starts_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })})? Se anulan los turnos y se devuelven las clases.`);
         if (!confirmed) {
           return;
         }
@@ -463,8 +464,12 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
         const response = await apiCall(`/v1/operations/class-sessions/${sessionId}`, { method: 'DELETE' });
 
         if (response?.success) {
-          message.textContent = session.recurrence_id ? 'Repetición detenida.' : 'Clase eliminada correctamente.';
+          const done = session.recurrence_id ? 'Repetición detenida.' : 'Clase eliminada.';
           await renderAndBindSchedules(container);
+          // La lista se volvió a dibujar: el aviso va después, si no se pierde.
+          if (response.affected?.length) {
+            window.alert(`${done}\n\n${describeAffected(response)}`);
+          }
           return;
         }
 

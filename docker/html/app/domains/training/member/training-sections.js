@@ -2,6 +2,9 @@
 /** @typedef {import('../../../core/contracts/types.js').ScheduleEntry} ScheduleEntry */
 /** @typedef {import('../../../core/contracts/types.js').ProgressEntry} ProgressEntry */
 
+import { cancelBookingQuestion } from '../../../core/bookings/cancel-question.js';
+import { escapeHtml } from '../../../core/security/html.js';
+
 export function createTrainingSectionHandlers({ apiCall, formatDate }) {
   function scheduleStatusMeta(status) {
     const normalized = String(status || '').toLowerCase();
@@ -104,7 +107,7 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
           (schedule) => `
           <div class="turno-item">
             <div class="turno-dot spinning"></div>
-            <div class="turno-info"><div class="turno-name">${schedule.class_type}</div><div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}</div></div>
+            <div class="turno-info"><div class="turno-name">${escapeHtml(schedule.class_type)}</div><div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })}</div></div>
             <span class="turno-badge confirmed">${scheduleStatusMeta(schedule.status).label}</span>
           </div>
         `,
@@ -150,10 +153,13 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
             <div class="turno-item">
               <div class="turno-dot spinning"></div>
               <div class="turno-info">
-                <div class="turno-name">${schedule.class_type}</div>
-                <div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })} · ${schedule.instructor || ''} · ${schedule.room || ''}</div>
+                <div class="turno-name">${escapeHtml(schedule.class_type)}</div>
+                <div class="turno-time">${new Date(schedule.date).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hour12: false })} · ${escapeHtml(schedule.instructor || '')} · ${escapeHtml(schedule.room || '')}</div>
               </div>
               <span class="turno-badge ${statusMeta.className}">${statusMeta.label}</span>
+              ${schedule.session_id && schedule.segment === 'upcoming'
+                ? `<button type="button" data-cancel-session="${escapeHtml(schedule.session_id)}" style="margin-left:8px; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--danger); font:inherit; font-size:12px; cursor:pointer;">Cancelar</button>`
+                : ''}
             </div>
           `;
         })
@@ -177,6 +183,21 @@ export function createTrainingSectionHandlers({ apiCall, formatDate }) {
         ${historyBlock}
       </div>
     `;
+
+    container.querySelectorAll('[data-cancel-session]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const schedule = upcomingSchedules.find((item) => String(item.session_id) === button.dataset.cancelSession);
+        if (!confirm(cancelBookingQuestion(schedule))) return;
+        button.disabled = true;
+        const response = await apiCall(`/v1/operations/class-sessions/${encodeURIComponent(button.dataset.cancelSession)}/book`, { method: 'DELETE' });
+        if (!response?.success) {
+          button.disabled = false;
+          alert(response?.error || 'No se pudo cancelar el turno.');
+          return;
+        }
+        loadTurnos();
+      });
+    });
   }
 
   async function loadProgreso() {

@@ -41,7 +41,10 @@
  *   date: string,
  *   instructor?: string,
  *   room?: string,
- *   status: string
+ *   status: string,
+ *   segment?: 'upcoming'|'history',
+ *   session_id?: number,
+ *   refund_on_cancel?: boolean
  * }} ScheduleEntry
  */
 
@@ -78,7 +81,7 @@
  */
 
 /**
- * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
+ * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
  */
 
 export {};
