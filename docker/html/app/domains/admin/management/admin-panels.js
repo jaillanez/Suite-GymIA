@@ -700,7 +700,7 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
             </label>
             ${branches.length ? `<select id="new-client-branch" aria-label="Sucursal" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);"><option value="">Seleccionar sucursal</option>${branchOptions()}</select>` : ""}
           </div>
-          <div style="font-size:12px; color:var(--text-muted);">Para que pueda entrar a la app, cargá email y contraseña. También podés hacerlo después desde la ficha.</div>
+          <div style="font-size:12px; color:var(--text-muted);">Para que pueda entrar a la app, cargá una contraseña: entra con su DNI (o su email). También podés hacerlo después desde la ficha.</div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
             <input id="new-client-email" type="email" placeholder="Email (opcional)" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
             <input id="new-client-password" type="password" autocomplete="new-password" placeholder="Contraseña (opcional, mín. 8)" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">

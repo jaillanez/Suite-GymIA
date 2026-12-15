@@ -123,11 +123,13 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         </div>`;
     }).join("");
 
-    const accessText = member.app_access_enabled
-      ? "Puede iniciar sesión en la app con su email."
-      : member.email
-        ? "Todavía no puede entrar a la app: asignale una contraseña."
-        : "Sin acceso a la app: cargá un email y asignale una contraseña.";
+    const loginUser = [member.dni && `su DNI (${member.dni})`, member.email && "su email"].filter(Boolean).join(" o ");
+    const canHaveAccess = Boolean(member.dni || member.email);
+    const accessText = !canHaveAccess
+      ? "Sin acceso a la app: cargá el DNI (o el email) y asignale una contraseña."
+      : member.app_access_enabled
+        ? `Entra a la app con ${loginUser} y su contraseña.`
+        : `Todavía no puede entrar a la app: asignale una contraseña. Va a entrar con ${loginUser}.`;
 
     box.innerHTML = `
       <div style="padding:20px 22px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
@@ -156,13 +158,13 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
 
         <form data-role="password-form" style="${SECTION}">
           <h4 style="font-size:14px;">Acceso a la app</h4>
-          <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">${accessText}</p>
+          <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">${escapeHtml(accessText)}</p>
           <div style="display:flex; gap:10px; margin-top:10px; flex-wrap:wrap;">
             <label for="member-new-password" style="position:absolute; left:-9999px;">Nueva contraseña</label>
             <input id="member-new-password" type="password" autocomplete="new-password" minlength="8" placeholder="Nueva contraseña (mín. 8 caracteres)" ${
-              member.email ? "" : "disabled"
+              canHaveAccess ? "" : "disabled"
             } style="${INPUT} flex:1; min-width:220px;">
-            <button type="submit" ${member.email ? "" : "disabled"} style="${BTN_PRIMARY}${member.email ? "" : " opacity:0.5; cursor:not-allowed;"}">
+            <button type="submit" ${canHaveAccess ? "" : "disabled"} style="${BTN_PRIMARY}${canHaveAccess ? "" : " opacity:0.5; cursor:not-allowed;"}">
               ${member.app_access_enabled ? "Cambiar contraseña" : "Habilitar acceso"}
             </button>
           </div>
@@ -602,7 +604,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
       render(response.member);
       const newMessage = dialog.querySelector('[data-role="password-message"]');
       newMessage.style.color = "var(--success)";
-      newMessage.textContent = `Listo: ${member.email} ya puede iniciar sesión con esa contraseña.`;
+      newMessage.textContent = `Listo: ya puede iniciar sesión con ${member.dni ? `su DNI ${member.dni}` : member.email} y esa contraseña.`;
       onSaved?.();
     });
   }

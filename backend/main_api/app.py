@@ -6,7 +6,7 @@ import json
 import requests
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
-from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity, verify_jwt_in_request
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt, get_jwt_identity, verify_jwt_in_request
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 from dotenv import load_dotenv
@@ -23,6 +23,16 @@ from member_profile import (
     validate_member_update,
     validate_new_password,
 )
+from auth_rules import (
+    MAX_FAILURES_PER_ACCOUNT,
+    MAX_FAILURES_PER_IP,
+    login_lock_remaining,
+    parse_login_identifier,
+    register_failure,
+    session_lifetime,
+    should_renew,
+)
+from pwa import build_web_manifest
 from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
     parse_start_date,
@@ -63,6 +73,9 @@ app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY', 'jwt-secret-key')
 app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv('DATABASE_URL', 'sqlite:///gymia.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(hours=24)
+# Duración de la sesión (ver issue_token): larga para alumnos en el celular, una jornada para el equipo.
+MEMBER_SESSION_DAYS = int(os.getenv('MEMBER_SESSION_DAYS', '90'))
+STAFF_SESSION_HOURS = int(os.getenv('STAFF_SESSION_HOURS', '12'))
 app.config['UPLOAD_FOLDER'] = os.getenv('UPLOAD_FOLDER', '/app/uploads')
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
@@ -223,6 +236,17 @@ def handle_unexpected_exception(error):
 
 CORS(app)
 jwt = JWTManager(app)
+
+
+@jwt.token_in_blocklist_loader
+def is_token_revoked(_jwt_header, jwt_payload):
+    """Una sesión deja de valer si el usuario no existe, perdió el acceso o cambió la contraseña después."""
+    try:
+        user = db.session.get(User, int(jwt_payload.get('sub')))
+    except (TypeError, ValueError):
+        return True
+    return (not user or user.app_access_enabled is False
+            or int(jwt_payload.get('tv', 0)) != int(user.token_version or 0))
 bcrypt = Bcrypt(app)
 db = SQLAlchemy(app)
 
@@ -250,6 +274,8 @@ class User(db.Model):
     class_credits_from = db.Column(db.Date)
     class_credits_until = db.Column(db.Date)
     dni = db.Column(db.String(20))
+    # Sube al cambiar la contraseña o quitar el acceso: invalida las sesiones abiertas en otros dispositivos.
+    token_version = db.Column(db.Integer, default=0, nullable=False)
     phone = db.Column(db.String(50))
     birth_date = db.Column(db.Date)
     medical_certificate_until = db.Column(db.Date)
@@ -439,6 +465,15 @@ class AccessLog(db.Model):
     timestamp = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class LoginAttempt(db.Model):
+    """Intentos fallidos de ingreso por usuario o por conexión, para frenar la prueba de claves."""
+    __tablename__ = 'login_attempts'
+    id = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(200), unique=True, nullable=False)
+    failures = db.Column(db.Integer, default=0, nullable=False)
+    window_start = db.Column(db.DateTime)
+
+
 class IdempotencyRequest(db.Model):
     __tablename__ = 'idempotency_requests'
     id = db.Column(db.Integer, primary_key=True)
@@ -585,6 +620,9 @@ def ensure_schema_updates():
     if 'app_access_enabled' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN app_access_enabled BOOLEAN DEFAULT TRUE'))
         db.session.execute(text('UPDATE users SET app_access_enabled = TRUE WHERE app_access_enabled IS NULL'))
+        db.session.commit()
+    if 'token_version' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0'))
         db.session.commit()
     if 'membership_type_id' not in user_columns:
         # La tabla membership_types ya existe: create_all() corre antes que esta función.
@@ -1291,7 +1329,7 @@ def register():
         db.session.add(gym_settings)
         db.session.commit()
     
-    token = create_access_token(identity=str(user.id))
+    token = issue_token(user)
     
     return jsonify({
         'success': True,
@@ -1325,32 +1363,110 @@ def get_public_gym_list():
     })
 
 
+def issue_token(user):
+    """Token de sesión con la versión vigente del usuario (para poder revocarlo) y la duración según el rol."""
+    return create_access_token(
+        identity=str(user.id),
+        additional_claims={'tv': int(user.token_version or 0)},
+        expires_delta=session_lifetime(user.role, MEMBER_SESSION_DAYS, STAFF_SESSION_HOURS),
+    )
+
+
+def revoke_sessions(user):
+    """Cierra las sesiones abiertas del usuario en todos los dispositivos."""
+    user.token_version = int(user.token_version or 0) + 1
+
+
+def _client_ip():
+    # Detrás de nginx la IP real llega en X-Real-IP (la fija nginx, no el cliente).
+    return request.headers.get('X-Real-IP') or request.remote_addr or 'desconocida'
+
+
+def _login_wait_seconds(limits, now):
+    wait = 0
+    for key, max_failures in limits:
+        row = LoginAttempt.query.filter_by(key=key).first()
+        if row:
+            wait = max(wait, login_lock_remaining(row.failures, row.window_start, now, max_failures))
+    return wait
+
+
+def _record_login_failure(keys, now):
+    for key in keys:
+        row = LoginAttempt.query.filter_by(key=key).with_for_update().first()
+        if not row:
+            row = LoginAttempt(key=key, failures=0)
+            db.session.add(row)
+        row.failures, row.window_start = register_failure(row.failures, row.window_start, now)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()  # Otro intento simultáneo creó la fila: alcanza con ese registro.
+
+
+_DUMMY_PASSWORD_HASH = None
+
+
+def _check_password(user, password):
+    global _DUMMY_PASSWORD_HASH
+    if not user or not user.password:
+        # Mismo costo que una clave real: el tiempo de respuesta no revela si el usuario existe.
+        _DUMMY_PASSWORD_HASH = _DUMMY_PASSWORD_HASH or bcrypt.generate_password_hash(secrets.token_urlsafe(16))
+        bcrypt.check_password_hash(_DUMMY_PASSWORD_HASH, password or 'x')
+        return False
+    try:
+        return bcrypt.check_password_hash(user.password, password)
+    except ValueError:
+        return False  # Hash dañado o heredado: no debe romper el ingreso.
+
+
 @app.route('/api/auth/login', methods=['POST'])
 def login():
-    data = request.json or {}
-
-    email = (data.get('email') or '').strip().lower()
+    """Ingreso con email o DNI y contraseña. Desde la página de un gimnasio llega `subdomain`, que
+    desambigua el DNI (es único por gimnasio, no en todo el sistema)."""
+    data = request.get_json(silent=True) or {}
+    raw_identifier = data.get('identifier') if data.get('identifier') not in (None, '') else data.get('email')
     password = data.get('password') or ''
+    kind, value = parse_login_identifier(raw_identifier)
+    subdomain = str(data.get('subdomain') or '').strip().lower()
+    gym = get_gym_settings_for_subdomain(subdomain) if subdomain and kind == 'dni' else None
 
-    user = User.query.filter_by(email=email).first()
+    now = datetime.utcnow()
+    account_key = f"{kind or 'raw'}:{value or str(raw_identifier or '').strip().lower()}:{gym.id if gym else ''}"[:200]
+    ip_key = f'ip:{_client_ip()}'[:200]
+    wait = _login_wait_seconds([(account_key, MAX_FAILURES_PER_ACCOUNT), (ip_key, MAX_FAILURES_PER_IP)], now)
+    if wait:
+        minutes = max(round(wait / 60), 1)
+        return jsonify({'error': f'Demasiados intentos fallidos. Probá de nuevo en {minutes} minuto{"s" if minutes > 1 else ""}.',
+                        'code': 'too_many_attempts', 'retry_after': wait}), 429
 
-    is_valid = False
-    if user and user.password:
-        try:
-            is_valid = bcrypt.check_password_hash(user.password, password)
-        except ValueError:
-            # Corrupted / legacy hashes should not crash auth.
-            is_valid = False
+    candidates = []
+    if kind == 'email':
+        candidates = User.query.filter_by(email=value).all()
+    elif kind == 'dni':
+        query = User.query.filter_by(dni=value)
+        if gym:
+            query = query.filter_by(gym_settings_id=gym.id)
+        candidates = query.order_by(User.id).limit(5).all()
+    matches = [user for user in candidates if _check_password(user, password)]
+    if not candidates:
+        _check_password(None, password)
 
-    if not user or not is_valid:
-        return jsonify({'error': 'Credenciales inválidas'}), 401
+    if len(matches) != 1:
+        _record_login_failure([account_key, ip_key], now)
+        if len(matches) > 1:
+            return jsonify({'error': 'Ese DNI está en más de un gimnasio: entrá desde la página de tu gimnasio',
+                            'code': 'ambiguous_dni'}), 400
+        return jsonify({'error': 'Usuario o contraseña incorrectos', 'code': 'invalid_credentials'}), 401
+    user = matches[0]
     if user.app_access_enabled is False:
         return jsonify({'error': 'Tu acceso está deshabilitado: consultá con el gimnasio'}), 403
-    
+    LoginAttempt.query.filter_by(key=account_key).delete()
+
     current_credits = normalize_user_class_credits(user)
     db.session.commit()
 
-    token = create_access_token(identity=str(user.id))
+    token = issue_token(user)
     
     return jsonify({
         'success': True,
@@ -1369,6 +1485,20 @@ def login():
             'role': user.role or 'cliente'
         }
     })
+
+
+@app.route('/api/auth/refresh', methods=['POST'])
+@jwt_required()
+def refresh_session():
+    """Renueva la sesión mientras se usa la app: un alumno activo no tiene que volver a ingresar.
+    Si el token todavía es reciente, se devuelve sin cambios (renewed=false)."""
+    user = get_authenticated_user()
+    claims = get_jwt()
+    lifetime = session_lifetime(user.role, MEMBER_SESSION_DAYS, STAFF_SESSION_HOURS)
+    issued_at = datetime.utcfromtimestamp(int(claims.get('iat', 0)))
+    if not should_renew(issued_at, datetime.utcnow(), lifetime):
+        return jsonify({'success': True, 'renewed': False})
+    return jsonify({'success': True, 'renewed': True, 'token': issue_token(user)})
 
 
 @app.route('/api/auth/me', methods=['GET'])
@@ -1446,8 +1576,9 @@ def change_password():
     if not current_password or not new_password or not confirm_password:
         return build_error_response('Completá todos los campos de contraseña', 400, 'validation_error')
 
-    if len(new_password) < 3:
-        return build_error_response('La nueva contraseña debe tener al menos 3 caracteres', 400, 'validation_error')
+    password_error = validate_new_password(new_password)
+    if password_error:
+        return build_error_response(password_error, 400, 'validation_error')
 
     if new_password != confirm_password:
         return build_error_response('La confirmación no coincide con la nueva contraseña', 400, 'validation_error')
@@ -1459,10 +1590,12 @@ def change_password():
         return build_error_response('La nueva contraseña debe ser distinta a la actual', 400, 'validation_error')
 
     user.password = bcrypt.generate_password_hash(new_password).decode('utf-8')
+    # Cierra las otras sesiones; este dispositivo sigue con el token nuevo.
+    revoke_sessions(user)
     create_audit_log('password_changed', 'user', user.id, actor_user_id=user.id)
     db.session.commit()
 
-    return jsonify({'success': True, 'message': 'Contraseña actualizada correctamente'})
+    return jsonify({'success': True, 'message': 'Contraseña actualizada correctamente', 'token': issue_token(user)})
 
 
 @app.route('/api/dashboard', methods=['GET'])
@@ -2863,8 +2996,8 @@ def create_user_as_admin():
         branch_error = 'Solo podés cargar alumnos en tu sucursal.'
     if branch_error:
         field_errors['branch_id'] = branch_error
-    if password and not field_errors.get('email') and not profile.get('email'):
-        field_errors['email'] = 'Para darle una contraseña hace falta el email.'
+    if password and not field_errors.get('email') and not profile.get('email') and not profile.get('dni'):
+        field_errors['dni'] = 'Para darle una contraseña hace falta el DNI o el email (es su usuario).'
     password_error = validate_new_password(password) if password else None
     if password_error:
         field_errors['password'] = password_error
@@ -3400,8 +3533,8 @@ def update_member_profile(member_id):
         member.plan_status = plan_status_for(member.plan_end_date, member.plan_status)
     if 'email' in changed_fields and old_email:
         relink_public_bookings(member, old_email)
-    if 'email' in changed_fields and not member.email:
-        # Sin email no hay forma de iniciar sesión.
+    if ('email' in changed_fields or 'dni' in changed_fields) and not member.email and not member.dni:
+        # Sin email ni DNI no hay usuario para iniciar sesión.
         member.app_access_enabled = False
 
     if changed_fields:
@@ -3424,8 +3557,8 @@ def set_member_password(member_id):
     admin_user, member, error = _get_member_for_admin(member_id)
     if error:
         return error
-    if not member.email:
-        return build_error_response('Cargá un email en la ficha: el socio lo necesita para iniciar sesión',
+    if not member.email and not member.dni:
+        return build_error_response('Cargá el DNI o el email en la ficha: es el usuario para iniciar sesión',
                                     400, 'email_required')
     data = request.get_json(silent=True) or {}
     password_error = validate_new_password(data.get('password'))
@@ -3434,6 +3567,7 @@ def set_member_password(member_id):
 
     member.password = bcrypt.generate_password_hash(data['password']).decode('utf-8')
     member.app_access_enabled = True
+    revoke_sessions(member)
     create_audit_log('member_password_set_by_admin', 'user', entity_id=member.id, actor_user_id=admin_user.id)
     db.session.commit()
     return jsonify({'success': True, 'member': _serialize_member_profile(member)})
@@ -4294,6 +4428,8 @@ def update_staff(staff_id):
     if data.get('password'):
         user.password = bcrypt.generate_password_hash(data['password']).decode('utf-8')
         changed.append('password')
+    if data.get('password') or changes.get('app_access_enabled') is False:
+        revoke_sessions(user)
     if changed:
         create_audit_log('staff_user_updated', 'user', entity_id=user.id, actor_user_id=admin_user.id,
                          detail='fields=' + ','.join(changed))
@@ -5090,6 +5226,18 @@ def get_public_gym_settings(subdomain):
         'primary_color': settings.primary_color or '#1a5f66',
         'secondary_color': settings.secondary_color or '#e68a00'
     })
+
+
+@app.route('/api/gym/public/<subdomain>/manifest.webmanifest', methods=['GET'])
+def get_gym_web_manifest(subdomain):
+    """Manifest para instalar la página de reservas del gimnasio como app en el celular."""
+    settings = GymSettings.query.filter_by(gym_subdomain=subdomain).first()
+    if not settings:
+        return jsonify({'error': 'Gimnasio no encontrado'}), 404
+    response = jsonify(build_web_manifest(settings.gym_name, settings.gym_subdomain, settings.primary_color))
+    response.headers['Content-Type'] = 'application/manifest+json'
+    response.headers['Cache-Control'] = 'public, max-age=3600'
+    return response
 
 
 if __name__ == '__main__':

@@ -17,7 +17,7 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 4343
 API = (sys.argv[3] if len(sys.argv) > 3 else "http://127.0.0.1:5001").rstrip("/")
 SLUG = re.compile(r"^/[A-Za-z0-9-]+$")
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
-       "proxy-authorization", "proxy-authenticate", "content-length", "host"}
+       "proxy-authorization", "proxy-authenticate", "content-length", "host", "x-real-ip"}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -31,6 +31,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if k.lower() not in HOP:
                 req.add_header(k, v)
         req.add_header("X-Forwarded-For", self.client_address[0])
+        # Como nginx: la IP la fija el proxy (el límite de intentos de ingreso la usa), nunca el cliente.
+        req.add_header("X-Real-IP", self.client_address[0])
         try:
             resp = urllib.request.urlopen(req, timeout=60)
         except urllib.error.HTTPError as err:

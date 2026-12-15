@@ -1,5 +1,6 @@
 import { setToken } from "../../../core/auth/session.js";
 import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
+import { escapeHtml } from "../../../core/security/html.js";
 
 function getPostAuthRedirect() {
   const params = new URLSearchParams(window.location.search);
@@ -73,7 +74,7 @@ async function hydrateGymSelect() {
   select.innerHTML = ['<option value="">Seleccionar gimnasio</option>']
     .concat(
       gyms.map(
-        (gym) => `<option value="${gym.gym_subdomain}">${gym.gym_name}${gym.gym_subdomain ? ` (${gym.gym_subdomain})` : ""}</option>`,
+        (gym) => `<option value="${escapeHtml(gym.gym_subdomain)}">${escapeHtml(gym.gym_name)}${gym.gym_subdomain ? ` (${escapeHtml(gym.gym_subdomain)})` : ""}</option>`,
       ),
     )
     .join("");
@@ -98,14 +99,16 @@ async function handleLoginSubmit(event) {
   successMsg.style.display = "none";
   setButtonLoading(btn, true);
 
-  const email = document.getElementById("usuario").value;
+  const identifier = document.getElementById("usuario").value.trim();
   const password = document.getElementById("password").value;
+  // Viniendo de la página de un gimnasio, el DNI se busca en ese gimnasio.
+  const subdomain = getPreferredGymSubdomain();
 
   try {
     const data = await apiPublicCall("/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ identifier, password, subdomain }),
     });
 
     if (data?.success && data?.token) {
@@ -123,6 +126,13 @@ async function handleLoginSubmit(event) {
     showMessage(errorMsg, "Error de conexión. Verifica que el servidor esté corriendo.");
     setButtonLoading(btn, false);
   }
+}
+
+function forgotPassword() {
+  const errorMsg = document.getElementById("errorMsg");
+  const successMsg = document.getElementById("successMsg");
+  errorMsg.style.display = "none";
+  showMessage(successMsg, "Pedile una contraseña nueva al gimnasio: la cargan desde tu ficha.");
 }
 
 function showRegister() {
@@ -208,6 +218,7 @@ function init() {
 
   form.addEventListener("submit", handleLoginSubmit);
   window.showRegister = showRegister;
+  window.forgotPassword = forgotPassword;
   window.register = register;
 
   const params = new URLSearchParams(window.location.search);

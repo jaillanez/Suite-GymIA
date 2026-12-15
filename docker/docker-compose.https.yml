@@ -1,0 +1,23 @@
+# HTTPS con Let's Encrypt. Se activa con scripts/server/enable_https.sh <dominio> <email>, que genera
+# nginx/nginx.https.conf y obtiene el certificado. Uso posterior:
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+services:
+  nginx:
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.https.conf:/etc/nginx/nginx.conf:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    # Recarga cada 6 h para tomar el certificado renovado.
+    command: /bin/sh -c 'while :; do sleep 6h; nginx -s reload; done & exec nginx -g "daemon off;"'
+
+  certbot:
+    image: certbot/certbot
+    container_name: gymia_certbot
+    restart: unless-stopped
+    volumes:
+      - ./certbot/conf:/etc/letsencrypt
+      - ./certbot/www:/var/www/certbot
+    entrypoint: /bin/sh -c 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done'

@@ -4,6 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Reservar Clases - GymIA</title>
+    <link rel="manifest" id="app-manifest">
+    <meta name="theme-color" content="#1a5f66">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="/assets/icons/icon-192.png">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -52,6 +59,10 @@
         .btn-session:hover { transform: translateY(-1px); }
         .btn-session.login { background: #ffffff; color: var(--primary); }
         .btn-session.login:hover { background: var(--secondary); }
+        [hidden] { display: none !important; }
+        .btn-session.install { background: var(--secondary); color: #ffffff; }
+        .install-hint { max-width: 1100px; margin: 12px auto 0; padding: 12px 14px; background: #ffffff; border-radius: 12px; box-shadow: var(--shadow-soft); display: flex; gap: 12px; align-items: center; justify-content: space-between; font-size: 14px; }
+        .install-hint button { border: none; background: transparent; color: var(--text-muted); font-size: 20px; cursor: pointer; padding: 0 4px; }
         .btn-session.logout { background: #f5e7d0; border-color: rgba(230,138,0,0.3); color: #9a4f00; display: none; }
         .btn-session.logout:hover { background: #f2d7b4; border-color: rgba(230,138,0,0.45); }
         .container { max-width: 1100px; margin: 0 auto; padding: 24px 20px 32px; }
@@ -174,12 +185,18 @@
                     <div class="session-plan" id="reservation-user-expiry"></div>
                 </div>
                 <div class="session-actions">
+                    <button type="button" id="install-app-action" class="btn-session install" hidden>📲 Instalar app</button>
                     <button type="button" id="reservation-login-action" class="btn-session login" onclick="loginFromReservation('login')">Iniciar sesión</button>
                     <button type="button" id="reservation-logout-action" class="btn-session logout" onclick="logoutFromReservations()">Cerrar sesión</button>
                 </div>
             </div>
         </div>
     </header>
+
+    <div class="install-hint" id="ios-install-hint" hidden>
+        <span>📲 Para tener la app en el celular: tocá <strong>Compartir</strong> y después <strong>«Agregar a inicio»</strong>.</span>
+        <button type="button" data-dismiss aria-label="Cerrar">×</button>
+    </div>
 
     <div class="container">
         <div class="content-layout guest-mode" id="reservation-content-layout">

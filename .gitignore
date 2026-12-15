@@ -9,3 +9,7 @@ venv/
 .DS_Store
 node_modules/
 backend/main_api/uploads/
+
+# HTTPS en el servidor (generados por scripts/server/enable_https.sh)
+docker/nginx/nginx.https.conf
+docker/certbot/

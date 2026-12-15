@@ -1,6 +1,8 @@
 import { apiCall, apiPublicCall } from "../../../infrastructure/http/api-client.js";
 import { clearSession, getToken } from "../../../core/auth/session.js";
 import { cancelBookingQuestion } from "../../../core/bookings/cancel-question.js";
+import { setupInstallableApp } from "../../../infrastructure/pwa/installable-app.js";
+import { renewSessionIfNeeded } from "../../../infrastructure/http/session-renewal.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
 
@@ -1156,6 +1158,16 @@ async function loadGymData() {
       "",
     );
 
+    if (settings.gym_subdomain) {
+      setupInstallableApp({
+        subdomain: settings.gym_subdomain,
+        gymName: settings.gym_name,
+        themeColor: settings.primary_color,
+        installButton: document.getElementById("install-app-action"),
+        iosHint: document.getElementById("ios-install-hint"),
+      });
+    }
+
     if (settings.logo_url) {
       document.getElementById("gym-logo").src = settings.logo_url;
       document.getElementById("gym-logo").style.display = "block";
@@ -1178,6 +1190,7 @@ function init() {
   window.loginFromReservation = redirectToAuth;
   bindReservationActions();
   bindClassFilters();
+  renewSessionIfNeeded();
   loadGymData();
   initSessionAwareUi();
   hydrateFromSession();

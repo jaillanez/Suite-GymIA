@@ -1,4 +1,5 @@
 import { APP_EVENTS } from '../../../core/events/event-types.js';
+import { setToken } from '../../../core/auth/session.js';
 
 export function createProfileSectionHandlers({ apiCall, formatDate, eventBus, onProfileUpdated }) {
   async function loadPerfil() {
@@ -70,7 +71,7 @@ export function createProfileSectionHandlers({ apiCall, formatDate, eventBus, on
           </div>
           <div>
             <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Nueva contraseña</label>
-            <input type="password" id="perfil-password-nueva" placeholder="Mínimo 3 caracteres" style="width:100%; padding:12px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
+            <input type="password" id="perfil-password-nueva" placeholder="Mínimo 8 caracteres" style="width:100%; padding:12px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; outline:none;">
           </div>
           <div>
             <label style="display:block; font-size:12px; margin-bottom:6px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Repetir nueva contraseña</label>
@@ -149,6 +150,8 @@ export function createProfileSectionHandlers({ apiCall, formatDate, eventBus, on
     });
 
     if (response?.success) {
+      // Las otras sesiones se cierran; este dispositivo sigue con el token nuevo.
+      if (response.token) setToken(response.token);
       message.textContent = response.message || '✓ Contraseña actualizada correctamente';
       message.style.color = 'var(--success)';
       document.getElementById('perfil-password-actual').value = '';
