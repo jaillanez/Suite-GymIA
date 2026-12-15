@@ -85,6 +85,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
       document.getElementById('gym-email').value = data.email || '';
       document.getElementById('cancel-without-penalty-hours').value = data.cancel_without_penalty_hours ?? 1;
       document.getElementById('members-can-use-all-branches').checked = Boolean(data.members_can_use_all_branches);
+      document.getElementById('cash-per-branch').checked = Boolean(data.cash_per_branch);
       document.getElementById('gym-logo').value = data.logo_url || '';
       document.getElementById('booking-url').textContent = `${window.location.origin}/${data.gym_subdomain || 'gym'}`;
 
@@ -148,6 +149,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
                 email: document.getElementById('gym-email').value,
                 cancel_without_penalty_hours: Number(document.getElementById('cancel-without-penalty-hours').value || 1),
                 members_can_use_all_branches: document.getElementById('members-can-use-all-branches').checked,
+                cash_per_branch: document.getElementById('cash-per-branch').checked,
                 logo_url: document.getElementById('gym-logo').value,
               }),
             });

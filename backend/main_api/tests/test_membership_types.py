@@ -46,7 +46,7 @@ class ValidateMembershipTypeTests(unittest.TestCase):
                                        'is_active', 'gym_settings_id'})
 
     def test_price_precision_and_non_numbers(self):
-        for bad in ('12.345', 'abc', 'NaN', 'Infinity', True, ''):
+        for bad in ('12,345', '12.3456', 'abc', 'NaN', 'Infinity', True, ''):
             _, errors = validate_membership_type({'price': bad}, partial=True)
             self.assertIn('price', errors, bad)
 

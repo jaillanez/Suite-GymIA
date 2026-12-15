@@ -81,7 +81,7 @@
  */
 
 /**
- * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
+ * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-cash'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
  */
 
 export {};

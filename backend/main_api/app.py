@@ -11,6 +11,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 from dotenv import load_dotenv
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 import mercadopago
 from werkzeug.exceptions import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -30,6 +31,15 @@ from membership_types import (
     validate_duration_limit,
     validate_membership_type,
 )
+from payments import (
+    cash_summary,
+    contract_balance,
+    signed_amount,
+    validate_payment,
+    validate_void_reason,
+    whatsapp_number,
+)
+from membership_types import parse_money
 from member_import import (
     ImportFileError,
     build_member_rows,
@@ -259,6 +269,8 @@ class GymSettings(db.Model):
     cancel_without_penalty_hours = db.Column(db.Integer, default=1)
     # False: cada alumno ve y reserva solo en su sucursal.
     members_can_use_all_branches = db.Column(db.Boolean, default=False)
+    # True: cada sucursal tiene su caja (se cierra por separado). False: una sola caja.
+    cash_per_branch = db.Column(db.Boolean, default=False)
     admin_id = db.Column(db.Integer, db.ForeignKey('users.id'))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -312,6 +324,41 @@ class MembershipContract(db.Model):
     status = db.Column(db.String(20), nullable=False)  # upcoming | current | finished | replaced | cancelled
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Payment(db.Model):
+    """Movimiento de caja: cobro a un alumno, otro ingreso o egreso. No se borra: se anula con motivo."""
+    __tablename__ = 'payments'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True, index=True)
+    contract_id = db.Column(db.Integer, db.ForeignKey('membership_contracts.id'), nullable=True, index=True)
+    kind = db.Column(db.String(10), nullable=False, default='payment')  # payment | income | expense
+    method = db.Column(db.String(12), nullable=False)  # efectivo | billetera | banco
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    description = db.Column(db.String(200))
+    paid_on = db.Column(db.Date, nullable=False, index=True)  # día de caja
+    recorded_at = db.Column(db.DateTime, nullable=False)  # hora local en que se cargó
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    voided_at = db.Column(db.DateTime)
+    voided_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    void_reason = db.Column(db.String(200))
+
+
+class CashClosure(db.Model):
+    """Cierre de caja de un día (por sucursal si el gimnasio separa las cajas). Después no se cargan ni anulan movimientos de ese día."""
+    __tablename__ = 'cash_closures'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
+    day = db.Column(db.Date, nullable=False)
+    expected_cash = db.Column(db.Numeric(12, 2), nullable=False)
+    counted_cash = db.Column(db.Numeric(12, 2), nullable=False)
+    summary = db.Column(db.Text)  # totales por medio de pago al cerrar (JSON)
+    note = db.Column(db.String(300))
+    closed_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    closed_at = db.Column(db.DateTime, nullable=False)
 
 
 class Routine(db.Model):
@@ -538,6 +585,9 @@ def ensure_schema_updates():
         db.session.commit()
     if 'members_can_use_all_branches' not in {col['name'] for col in inspector.get_columns('gym_settings')}:
         db.session.execute(text('ALTER TABLE gym_settings ADD COLUMN members_can_use_all_branches BOOLEAN DEFAULT FALSE'))
+        db.session.commit()
+    if 'cash_per_branch' not in {col['name'] for col in inspector.get_columns('gym_settings')}:
+        db.session.execute(text('ALTER TABLE gym_settings ADD COLUMN cash_per_branch BOOLEAN DEFAULT FALSE'))
         db.session.commit()
     for branch_table in ('users', 'class_sessions', 'class_recurrence_rules'):
         if 'branch_id' not in {col['name'] for col in inspector.get_columns(branch_table)}:
@@ -929,6 +979,116 @@ def refresh_class_credits(users):
         MembershipContract.status == 'upcoming', MembershipContract.starts_on <= local_now().date())}
     for user in users:
         normalize_user_class_credits(user, check_contracts=user.id in with_due_contract)
+
+
+# --- Cobros y caja ---
+
+def money(value):
+    return float(value or 0)
+
+
+def contracts_paid(contract_ids):
+    """Total cobrado (sin anulados) por contrato."""
+    if not contract_ids:
+        return {}
+    rows = (db.session.query(Payment.contract_id, db.func.sum(Payment.amount))
+            .filter(Payment.contract_id.in_(contract_ids), Payment.voided_at.is_(None), Payment.kind == 'payment')
+            .group_by(Payment.contract_id).all())
+    return {contract_id: total for contract_id, total in rows}
+
+
+def contract_money(contract, paid):
+    total_paid = paid.get(contract.id, 0)
+    return {'price': money(contract.price), 'paid': money(total_paid),
+            'balance': money(contract_balance(contract.price, total_paid))}
+
+
+def payment_names(payments):
+    """Nombres de alumnos, contratos, sucursales y usuarios que aparecen en una lista de movimientos."""
+    user_ids = {p.user_id for p in payments} | {p.created_by for p in payments} | {p.voided_by for p in payments}
+    contract_ids = {p.contract_id for p in payments if p.contract_id}
+    branch_ids = {p.branch_id for p in payments if p.branch_id}
+    users = {u.id: f"{u.name} {u.last_name or ''}".strip() for u in User.query.filter(User.id.in_(user_ids - {None}))} if user_ids else {}
+    return {
+        'users': users,
+        'contracts': {c.id: c.name for c in MembershipContract.query.filter(MembershipContract.id.in_(contract_ids))} if contract_ids else {},
+        'branches': {b.id: b.name for b in Branch.query.filter(Branch.id.in_(branch_ids))} if branch_ids else {},
+    }
+
+
+def serialize_payment(payment, names):
+    return {
+        'id': payment.id,
+        'kind': payment.kind,
+        'method': payment.method,
+        'amount': money(payment.amount),
+        'description': payment.description,
+        'paid_on': payment.paid_on.isoformat(),
+        'recorded_at': payment.recorded_at.isoformat() if payment.recorded_at else None,
+        'member_id': payment.user_id,
+        'member_name': names['users'].get(payment.user_id),
+        'contract_id': payment.contract_id,
+        'contract_name': names['contracts'].get(payment.contract_id),
+        'branch_id': payment.branch_id,
+        'branch_name': names['branches'].get(payment.branch_id),
+        'created_by_name': names['users'].get(payment.created_by),
+        'voided': payment.voided_at is not None,
+        'void_reason': payment.void_reason,
+        'voided_by_name': names['users'].get(payment.voided_by),
+    }
+
+
+def cash_scope(gym_settings, branch_id):
+    """Sucursal de la caja: la de la sucursal si el gimnasio separa cajas, si no una sola (None)."""
+    return branch_id if gym_settings.cash_per_branch and active_branches(gym_settings.id) else None
+
+
+def find_cash_closure(gym_settings, day, branch_id):
+    return CashClosure.query.filter_by(
+        gym_settings_id=gym_settings.id, day=day, branch_id=cash_scope(gym_settings, branch_id)).first()
+
+
+def resolve_payment_branch(gym_settings, member, raw_branch):
+    """Sucursal donde entra la plata: la elegida o la del alumno. Devuelve (id, error)."""
+    if not active_branches(gym_settings.id):
+        return None, None
+    if raw_branch not in (None, ''):
+        return resolve_branch_id(gym_settings.id, raw_branch)
+    branch_id = member.branch_id if member else None
+    if not branch_id and gym_settings.cash_per_branch:
+        return None, 'Elegí la sucursal de la caja.'
+    return branch_id, None
+
+
+def add_payment(admin_user, gym_settings, values, member=None, contract=None, raw_branch=None):
+    """Registra el movimiento si la caja de ese día está abierta. Devuelve (pago, error)."""
+    branch_id, branch_error = resolve_payment_branch(gym_settings, member, raw_branch)
+    if branch_error:
+        return None, build_error_response(branch_error, 400, 'validation_error')
+    # Bloquea el gimnasio: un cierre de caja simultáneo no puede dejar afuera este movimiento.
+    lock_for_booking(GymSettings, gym_settings.id)
+    if find_cash_closure(gym_settings, values['paid_on'], branch_id):
+        return None, build_error_response(
+            f'La caja del {values["paid_on"].strftime("%d/%m/%Y")} ya está cerrada', 409, 'cash_closed')
+    payment = Payment(
+        gym_settings_id=gym_settings.id, branch_id=branch_id, user_id=member.id if member else None,
+        contract_id=contract.id if contract else None, kind=values['kind'], method=values['method'],
+        amount=values['amount'], description=values['description'], paid_on=values['paid_on'],
+        recorded_at=local_now(), created_by=admin_user.id,
+    )
+    db.session.add(payment)
+    db.session.flush()
+    create_audit_log('payment_recorded', 'payment', entity_id=payment.id, actor_user_id=admin_user.id,
+                     detail=f'kind={payment.kind};method={payment.method};amount={payment.amount};'
+                            f'user_id={payment.user_id};contract_id={payment.contract_id};paid_on={payment.paid_on}')
+    return payment, None
+
+
+def payment_fields_error(errors):
+    return jsonify({
+        'success': False, 'error': 'Revisá los datos del cobro', 'code': 'validation_error', 'fields': errors,
+        'correlation_id': getattr(g, 'correlation_id', None),
+    }), 400
 
 
 def resequence_public_waitlist(session_id):
@@ -3081,6 +3241,10 @@ def _serialize_member_profile(member):
 
     membership_type = db.session.get(MembershipType, member.membership_type_id) if member.membership_type_id else None
     pending = upcoming_contracts(member)
+    current = MembershipContract.query.filter_by(user_id=member.id, status='current').order_by(MembershipContract.id.desc()).first()
+    paid = contracts_paid([c.id for c in pending] + ([current.id] if current else []))
+    payments = Payment.query.filter_by(user_id=member.id).order_by(Payment.paid_on.desc(), Payment.id.desc()).limit(30).all()
+    names = payment_names(payments)
 
     return {
         'id': member.id,
@@ -3112,7 +3276,11 @@ def _serialize_member_profile(member):
             'ends_on': iso(c.ends_on),
             'credits_total': c.credits_total,
             'credits_left': c.credits_left,
+            **contract_money(c, paid),
         } for c in pending],
+        'current_contract': {'id': current.id, 'name': current.name, 'starts_on': iso(current.starts_on),
+                             'ends_on': iso(current.ends_on), **contract_money(current, paid)} if current else None,
+        'payments': [serialize_payment(p, names) for p in payments],
         'suggested_start_date': renewal_start(
             pending[-1].ends_on if pending else member.plan_end_date, local_now().date()).isoformat(),
         'app_access_enabled': member.app_access_enabled is not False,
@@ -3418,6 +3586,13 @@ def assign_member_membership(member_id):
     start, start_error = parse_start_date(data.get('start_date'), today)
     if start_error:
         return build_error_response(start_error, 400, 'validation_error')
+    payment_data = data.get('payment')
+    if payment_data is not None:
+        if not isinstance(payment_data, dict):
+            return build_error_response('Datos del cobro inválidos', 400, 'validation_error')
+        payment_values, payment_errors = validate_payment({**payment_data, 'kind': 'payment'}, today)
+        if payment_errors:
+            return payment_fields_error(payment_errors)
     end = period_end(start, membership_type.duration_unit, membership_type.duration_count)
 
     member = lock_for_booking(User, member.id)
@@ -3450,6 +3625,13 @@ def assign_member_membership(member_id):
         start_contract(member, contract, closing_status='replaced' if plan_in_force else 'finished')
     if not member.membership_start:
         member.membership_start = start
+    if payment_data is not None:
+        gym_settings = db.session.get(GymSettings, member.gym_settings_id)
+        _payment, payment_error = add_payment(admin_user, gym_settings, payment_values, member, contract,
+                                              payment_data.get('branch_id'))
+        if payment_error:
+            db.session.rollback()
+            return payment_error
 
     create_audit_log('member_membership_assigned', 'user', entity_id=member.id, actor_user_id=admin_user.id,
                      detail=f'contract_id={contract.id};status={contract.status};membership_type_id={membership_type.id};start={start.isoformat()};end={end.isoformat()}')
@@ -3471,6 +3653,8 @@ def cancel_upcoming_contract(member_id, contract_id):
     contract = MembershipContract.query.filter_by(id=contract_id, user_id=member.id, status='upcoming').first()
     if not contract:
         return build_error_response('Renovación no encontrada', 404, 'not_found')
+    if Payment.query.filter_by(contract_id=contract.id, voided_at=None).first():
+        return build_error_response('La renovación tiene cobros: anulalos primero desde la ficha', 409, 'conflict')
     for model, owner in ((ClassBooking, ClassBooking.user_id == member.id),
                          (PublicClassBooking, PublicClassBooking.client_email == member.email)):
         # Las reservas de un abono libre no guardan el contrato: se buscan por fecha.
@@ -3487,6 +3671,240 @@ def cancel_upcoming_contract(member_id, contract_id):
                      actor_user_id=admin_user.id, detail=f'user_id={member.id}')
     db.session.commit()
     return jsonify({'success': True, 'member': _serialize_member_profile(member)})
+
+
+# --- Cobros y caja (endpoints) ---
+
+@app.route('/api/v1/admin/payments', methods=['POST'])
+@jwt_required()
+def create_payment():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    endpoint = '/api/v1/admin/payments'
+    replay, idempotency_key = replay_idempotent_response(endpoint, admin_user.id)
+    if replay:
+        return replay
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return build_error_response('Datos inválidos', 400, 'validation_error')
+    values, errors = validate_payment(data, local_now().date())
+    if errors:
+        return payment_fields_error(errors)
+
+    member = contract = None
+    if values['kind'] == 'payment':
+        member_id = data.get('member_id')
+        if not isinstance(member_id, int) or isinstance(member_id, bool):
+            return build_error_response('Elegí el alumno que paga', 400, 'validation_error')
+        _admin, member, error = _get_member_for_admin(member_id)
+        if error:
+            return error
+        if data.get('contract_id') not in (None, ''):
+            contract = MembershipContract.query.filter_by(id=data.get('contract_id'), user_id=member.id).first()
+            if not contract or contract.status == 'cancelled':
+                return build_error_response('Abono no encontrado', 404, 'not_found')
+        elif not values['description']:
+            return payment_fields_error({'description': 'Si no es un abono, contá qué paga (p. ej. matrícula).'})
+
+    payment, error = add_payment(admin_user, gym_settings, values, member, contract, data.get('branch_id'))
+    if error:
+        return error
+    payload = {'success': True, 'payment': serialize_payment(payment, payment_names([payment]))}
+    store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 201)
+    db.session.commit()
+    return jsonify(payload), 201
+
+
+@app.route('/api/v1/admin/payments/<int:payment_id>/void', methods=['POST'])
+@jwt_required()
+def void_payment(payment_id):
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    reason = validate_void_reason((request.get_json(silent=True) or {}).get('reason'))
+    if not reason:
+        return build_error_response('Contá por qué se anula', 400, 'validation_error')
+    lock_for_booking(GymSettings, gym_settings.id)
+    payment = Payment.query.filter_by(id=payment_id, gym_settings_id=gym_settings.id).populate_existing().first()
+    if not payment:
+        return build_error_response('Movimiento no encontrado', 404, 'not_found')
+    if payment.voided_at:
+        return build_error_response('Ese movimiento ya estaba anulado', 409, 'conflict')
+    if find_cash_closure(gym_settings, payment.paid_on, payment.branch_id):
+        return build_error_response(
+            'La caja de ese día ya está cerrada: registrá un movimiento que lo compense', 409, 'cash_closed')
+    payment.voided_at = datetime.utcnow()
+    payment.voided_by = admin_user.id
+    payment.void_reason = reason
+    create_audit_log('payment_voided', 'payment', entity_id=payment.id, actor_user_id=admin_user.id,
+                     detail=f'amount={payment.amount};reason={reason}')
+    db.session.commit()
+    return jsonify({'success': True, 'payment': serialize_payment(payment, payment_names([payment]))})
+
+
+def _cash_request_scope(gym_settings, raw_day, raw_branch):
+    """(día, sucursal, error) de la caja pedida."""
+    today = local_now().date()
+    day = parse_iso_date(raw_day) if raw_day else today
+    if not day or day > today:
+        return None, None, build_error_response('Fecha inválida', 400, 'validation_error')
+    branch_id = None
+    if raw_branch not in (None, ''):
+        branch_id, branch_error = resolve_branch_id(gym_settings.id, raw_branch)
+        if branch_error:
+            return None, None, build_error_response(branch_error, 400, 'validation_error')
+    return day, branch_id, None
+
+
+def _day_movements(gym_settings, day, branch_id):
+    query = Payment.query.filter_by(gym_settings_id=gym_settings.id, paid_on=day)
+    if branch_id:
+        query = query.filter(Payment.branch_id == branch_id)
+    return query.order_by(Payment.recorded_at, Payment.id).all()
+
+
+def _summary_payload(movements):
+    summary = cash_summary({'kind': p.kind, 'method': p.method, 'amount': p.amount, 'voided': p.voided_at is not None}
+                           for p in movements)
+    return {
+        'by_method': {m: {k: money(v) for k, v in bucket.items()} for m, bucket in summary['by_method'].items()},
+        'total_in': money(summary['total_in']),
+        'total_out': money(summary['total_out']),
+        'total_net': money(summary['total_net']),
+        'cash_expected': money(summary['cash_expected']),
+        'count': summary['count'],
+    }, summary['cash_expected']
+
+
+@app.route('/api/v1/admin/cash', methods=['GET'])
+@jwt_required()
+def get_cash_day():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    day, branch_id, error = _cash_request_scope(gym_settings, request.args.get('date'), request.args.get('branch_id'))
+    if error:
+        return error
+    per_branch = bool(gym_settings.cash_per_branch and active_branches(gym_settings.id))
+    movements = _day_movements(gym_settings, day, branch_id if per_branch else None)
+    summary, _expected = _summary_payload(movements)
+    names = payment_names(movements)
+    # Con cajas separadas, sin elegir sucursal se ve el total del gimnasio pero no se puede cerrar.
+    closable = not per_branch or bool(branch_id)
+    closure = find_cash_closure(gym_settings, day, branch_id) if closable else None
+    closures = CashClosure.query.filter_by(gym_settings_id=gym_settings.id, day=day).all() if not closable else []
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+
+    def closure_payload(item):
+        return {
+            'branch_id': item.branch_id,
+            'branch_name': branch_names.get(item.branch_id),
+            'expected_cash': money(item.expected_cash),
+            'counted_cash': money(item.counted_cash),
+            'difference': money(item.counted_cash - item.expected_cash),
+            'note': item.note,
+            'closed_at': item.closed_at.isoformat(),
+            'closed_by_name': (lambda u: f"{u.name} {u.last_name or ''}".strip() if u else None)(db.session.get(User, item.closed_by)),
+        }
+
+    return jsonify({
+        'date': day.isoformat(),
+        'today': local_now().date().isoformat(),
+        'cash_per_branch': per_branch,
+        'branch_id': branch_id if per_branch else None,
+        'movements': [serialize_payment(p, names) for p in movements],
+        'summary': summary,
+        'closable': closable,
+        'closure': closure_payload(closure) if closure else None,
+        'closures': [closure_payload(item) for item in closures],
+    })
+
+
+@app.route('/api/v1/admin/cash/close', methods=['POST'])
+@jwt_required()
+def close_cash_day():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    data = request.get_json(silent=True) or {}
+    day, branch_id, error = _cash_request_scope(gym_settings, data.get('date'), data.get('branch_id'))
+    if error:
+        return error
+    if gym_settings.cash_per_branch and active_branches(gym_settings.id) and not branch_id:
+        return build_error_response('Elegí la sucursal de la caja a cerrar', 400, 'validation_error')
+    try:
+        counted = parse_money(data.get('counted_cash'))
+        if counted < 0 or counted != counted.quantize(Decimal('0.01')):
+            raise InvalidOperation
+    except (InvalidOperation, ValueError, TypeError):
+        return build_error_response('Cargá el efectivo contado en la caja', 400, 'validation_error')
+    note = ' '.join(str(data.get('note') or '').split())[:300] or None
+
+    lock_for_booking(GymSettings, gym_settings.id)
+    if find_cash_closure(gym_settings, day, branch_id):
+        return build_error_response('Esa caja ya está cerrada', 409, 'cash_closed')
+    scope = cash_scope(gym_settings, branch_id)
+    summary, expected = _summary_payload(_day_movements(gym_settings, day, scope))
+    closure = CashClosure(
+        gym_settings_id=gym_settings.id, branch_id=scope, day=day, expected_cash=expected,
+        counted_cash=counted.quantize(Decimal('0.01')), summary=json.dumps(summary), note=note,
+        closed_by=admin_user.id, closed_at=datetime.utcnow(),
+    )
+    db.session.add(closure)
+    db.session.flush()
+    create_audit_log('cash_closed', 'cash_closure', entity_id=closure.id, actor_user_id=admin_user.id,
+                     detail=f'day={day};branch_id={scope};expected={expected};counted={closure.counted_cash}')
+    db.session.commit()
+    return jsonify({'success': True, 'difference': money(closure.counted_cash - closure.expected_cash)}), 201
+
+
+@app.route('/api/v1/admin/members/expiring', methods=['GET'])
+@jwt_required()
+def list_expiring_members():
+    """Abonos que vencen en los próximos días y todavía no tienen renovación, para avisar por WhatsApp."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    days = request.args.get('days', 3, type=int)
+    if days is None or not 0 <= days <= 31:
+        return build_error_response('Días inválidos (0 a 31)', 400, 'validation_error')
+    today = local_now().date()
+    renewed = db.session.query(MembershipContract.user_id).filter(MembershipContract.status == 'upcoming')
+    members = User.query.filter(
+        User.gym_settings_id == gym_settings.id,
+        User.role == 'cliente',
+        User.plan_end_date >= today,
+        User.plan_end_date <= today + timedelta(days=days),
+        ~User.id.in_(renewed),
+    ).order_by(User.plan_end_date, User.name).all()
+    current = {c.user_id: c for c in MembershipContract.query.filter(
+        MembershipContract.user_id.in_([m.id for m in members]), MembershipContract.status == 'current')}
+    paid = contracts_paid([c.id for c in current.values()])
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    return jsonify({
+        'today': today.isoformat(),
+        'gym_name': gym_settings.gym_name,
+        'members': [{
+            'id': m.id,
+            'name': m.name,
+            'last_name': m.last_name,
+            'phone': m.phone,
+            'whatsapp': whatsapp_number(m.phone),
+            'plan': current[m.id].name if m.id in current else m.plan,
+            'plan_end_date': m.plan_end_date.isoformat(),
+            'days_left': (m.plan_end_date - today).days,
+            'plan_status': m.plan_status,
+            'balance': contract_money(current[m.id], paid)['balance'] if m.id in current else 0,
+            'branch_id': m.branch_id,
+            'branch_name': branch_names.get(m.branch_id),
+        } for m in members],
+    })
 
 
 @app.route('/api/v1/admin/members/<int:member_id>/freeze', methods=['POST'])
@@ -4082,6 +4500,7 @@ def get_gym_settings():
             'secondary_color': '#e68a00',
             'cancel_without_penalty_hours': 1,
             'members_can_use_all_branches': False,
+            'cash_per_branch': False,
         })
     
     return jsonify({
@@ -4095,6 +4514,7 @@ def get_gym_settings():
         'secondary_color': settings.secondary_color,
         'cancel_without_penalty_hours': max(int(1 if settings.cancel_without_penalty_hours is None else settings.cancel_without_penalty_hours), 0),
         'members_can_use_all_branches': bool(settings.members_can_use_all_branches),
+        'cash_per_branch': bool(settings.cash_per_branch),
     })
 
 
@@ -4123,6 +4543,8 @@ def update_gym_settings():
     if 'secondary_color' in data: settings.secondary_color = data['secondary_color']
     if 'members_can_use_all_branches' in data:
         settings.members_can_use_all_branches = parse_bool(data['members_can_use_all_branches'])
+    if 'cash_per_branch' in data:
+        settings.cash_per_branch = parse_bool(data['cash_per_branch'])
     if 'cancel_without_penalty_hours' in data:
         try:
             settings.cancel_without_penalty_hours = max(int(data.get('cancel_without_penalty_hours')), 0)
@@ -4140,6 +4562,7 @@ def update_gym_settings():
         'email': settings.email,
         'cancel_without_penalty_hours': max(int(1 if settings.cancel_without_penalty_hours is None else settings.cancel_without_penalty_hours), 0),
         'members_can_use_all_branches': bool(settings.members_can_use_all_branches),
+        'cash_per_branch': bool(settings.cash_per_branch),
     }})
 
 

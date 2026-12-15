@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { amountInputValue, METHOD_LABELS, methodOptions, showFieldErrors, todayIso } from "./payment-fields.js";
 import { describeClasses, describeDuration, formatIsoDate, formatPrice, newIdempotencyKey, periodEnd } from "./membership-types.js";
 
 const INPUT = "width:100%; padding:9px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font:inherit; font-size:13px;";
@@ -150,6 +151,8 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
 
         ${renderMembership(member)}
 
+        ${renderPayments(member)}
+
         <form data-role="password-form" style="${SECTION}">
           <h4 style="font-size:14px;">Acceso a la app</h4>
           <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">${accessText}</p>
@@ -172,6 +175,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     bindPasswordForm(member);
     bindMembershipForm(member);
     bindPlanActions(member);
+    bindPayments(member);
     box.querySelector("#member-field-name")?.focus();
   }
 
@@ -222,6 +226,22 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
             <input id="member-membership-start" name="start_date" type="date" required value="${escapeHtml(member.suggested_start_date || "")}" style="${INPUT}">
           </div>
         </div>
+        <fieldset style="border:none; display:grid; grid-template-columns:auto minmax(120px, 1fr) minmax(150px, 1fr); gap:12px; align-items:end; margin-top:12px;">
+          <legend style="position:absolute; left:-9999px;">Cobro del abono</legend>
+          <label style="display:flex; gap:8px; align-items:center; font-size:13px; padding-bottom:9px; cursor:pointer;">
+            <input type="checkbox" name="charge" checked style="accent-color:var(--teal); width:16px; height:16px;"> Cobrar ahora
+          </label>
+          <div>
+            <label for="member-membership-amount" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Monto ($)</label>
+            <input id="member-membership-amount" name="amount" inputmode="decimal" style="${INPUT}">
+            <div data-error-for="amount" style="color:var(--danger); font-size:11px; margin-top:3px;"></div>
+          </div>
+          <div>
+            <label for="member-membership-method" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Medio de pago</label>
+            <select id="member-membership-method" name="method" style="${INPUT}">${methodOptions()}</select>
+            <div data-error-for="method" style="color:var(--danger); font-size:11px; margin-top:3px;"></div>
+          </div>
+        </fieldset>
         <div style="display:flex; gap:12px; align-items:center; justify-content:space-between; margin-top:12px; flex-wrap:wrap;">
           <span data-role="membership-preview" style="font-size:12px; color:var(--text-muted);"></span>
           <button type="submit" style="${BTN_PRIMARY}">${current ? "Asignar / renovar" : "Asignar abono"}</button>
@@ -229,6 +249,145 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         <div data-role="membership-message" role="status" aria-live="polite" style="font-size:13px; margin-top:8px;"></div>
         ${extras}
       </form>`;
+  }
+
+  /** Abonos que se pueden cobrar: el actual y las renovaciones. */
+  function payableContracts(member) {
+    return [member.current_contract, ...(member.upcoming_contracts || [])].filter(Boolean);
+  }
+
+  function renderPayments(member) {
+    const contracts = payableContracts(member);
+    const balances = contracts.map((c) => {
+      const state = c.balance > 0
+        ? `<strong style="color:var(--danger);">debe ${escapeHtml(formatPrice(c.balance))}</strong>`
+        : '<strong style="color:var(--success);">pagado</strong>';
+      return `<li>${escapeHtml(c.name)} (${escapeHtml(formatIsoDate(c.starts_on))} al ${escapeHtml(formatIsoDate(c.ends_on))}): ${escapeHtml(formatPrice(c.paid))} de ${escapeHtml(formatPrice(c.price))} · ${state}</li>`;
+    }).join("");
+    const firstDue = contracts.find((c) => c.balance > 0);
+    const concepts = contracts
+      .map((c) => `<option value="${escapeHtml(c.id)}" ${c === (firstDue || contracts[0]) ? "selected" : ""}>${escapeHtml(`Abono ${c.name} (desde ${formatIsoDate(c.starts_on)})`)}</option>`)
+      .join("") + '<option value="">Otro concepto (matrícula, producto...)</option>';
+    const history = (member.payments || []).map((p) => `
+      <li style="display:flex; gap:10px; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid var(--border); ${p.voided ? "opacity:0.55;" : ""}">
+        <span style="font-size:13px; ${p.voided ? "text-decoration:line-through;" : ""}">
+          ${escapeHtml(formatIsoDate(p.paid_on))} · <strong>${escapeHtml(formatPrice(p.amount))}</strong> · ${escapeHtml(METHOD_LABELS[p.method] || p.method)}
+          · ${escapeHtml(p.contract_name ? `Abono ${p.contract_name}` : p.description || "")}
+        </span>
+        ${p.voided
+          ? `<span style="font-size:11px; color:var(--text-muted);">Anulado: ${escapeHtml(p.void_reason)}</span>`
+          : `<button type="button" data-void-payment="${escapeHtml(p.id)}" style="${BTN_SECONDARY} padding:5px 10px; font-size:12px;">Anular</button>`}
+      </li>`).join("");
+    return `
+      <form data-role="payment-form" novalidate style="${SECTION}">
+        <h4 style="font-size:14px;">Pagos</h4>
+        ${balances ? `<ul style="list-style:none; font-size:13px; margin-top:6px; display:grid; gap:4px;">${balances}</ul>` : '<p style="font-size:13px; color:var(--text-muted); margin-top:6px;">Sin abonos para cobrar.</p>'}
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-top:12px;">
+          <div style="grid-column:span 2;">
+            <label for="payment-contract" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Concepto</label>
+            <select id="payment-contract" name="contract_id" style="${INPUT}">${concepts}</select>
+          </div>
+          <div data-role="payment-description" style="grid-column:span 2; display:none;">
+            <label for="payment-description" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Descripción</label>
+            <input id="payment-description" name="description" maxlength="200" style="${INPUT}">
+            <div data-error-for="description" style="color:var(--danger); font-size:11px; margin-top:3px;"></div>
+          </div>
+          <div>
+            <label for="payment-amount" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Monto ($)</label>
+            <input id="payment-amount" name="amount" inputmode="decimal" style="${INPUT}">
+            <div data-error-for="amount" style="color:var(--danger); font-size:11px; margin-top:3px;"></div>
+          </div>
+          <div>
+            <label for="payment-method" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Medio de pago</label>
+            <select id="payment-method" name="method" style="${INPUT}">${methodOptions()}</select>
+          </div>
+          <div>
+            <label for="payment-date" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:4px;">Fecha</label>
+            <input id="payment-date" name="paid_on" type="date" max="${todayIso()}" value="${todayIso()}" style="${INPUT}">
+            <div data-error-for="paid_on" style="color:var(--danger); font-size:11px; margin-top:3px;"></div>
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; margin-top:12px;"><button type="submit" style="${BTN_PRIMARY}">Registrar pago</button></div>
+        <div data-role="payment-message" role="status" aria-live="polite" style="font-size:13px; margin-top:8px;"></div>
+        ${history ? `<details style="margin-top:10px;"><summary style="cursor:pointer; font-size:13px;">Historial de pagos (${escapeHtml(member.payments.length)})</summary><ul style="list-style:none; margin-top:6px;">${history}</ul></details>` : ""}
+      </form>`;
+  }
+
+  function bindPayments(member) {
+    const form = dialog.querySelector('[data-role="payment-form"]');
+    const message = form.querySelector('[data-role="payment-message"]');
+    const contracts = payableContracts(member);
+    const say = (text, ok) => {
+      message.style.color = ok ? "var(--success)" : "var(--danger)";
+      message.textContent = text;
+    };
+    function syncConcept() {
+      const contract = contracts.find((c) => String(c.id) === form.elements.contract_id.value);
+      form.querySelector('[data-role="payment-description"]').style.display = contract ? "none" : "";
+      form.elements.amount.value = contract && contract.balance > 0 ? amountInputValue(contract.balance) : "";
+    }
+    form.elements.contract_id.addEventListener("change", syncConcept);
+    syncConcept();
+
+    const idempotencyKey = newIdempotencyKey();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const contractId = form.elements.contract_id.value;
+      const submit = form.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      const response = await apiCall("/v1/admin/payments", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          member_id: member.id,
+          contract_id: contractId ? Number(contractId) : null,
+          description: contractId ? "" : form.elements.description.value,
+          amount: form.elements.amount.value,
+          method: form.elements.method.value,
+          paid_on: form.elements.paid_on.value,
+        }),
+      });
+      submit.disabled = false;
+      if (!response?.payment) {
+        showFieldErrors(form, response?.fields);
+        say(response?.error || "No se pudo registrar el pago.", false);
+        return;
+      }
+      await reloadWith(member.id, "payment-message", `Pago de ${formatPrice(response.payment.amount)} registrado.`);
+    });
+
+    form.querySelectorAll("[data-void-payment]").forEach((button) => button.addEventListener("click", async () => {
+      const reason = prompt("¿Por qué se anula este pago? (queda registrado)");
+      if (reason === null) return;
+      if (!reason.trim()) {
+        say("Para anular hay que indicar el motivo.", false);
+        return;
+      }
+      button.disabled = true;
+      const response = await apiCall(`/v1/admin/payments/${encodeURIComponent(button.dataset.voidPayment)}/void`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      if (!response?.success) {
+        button.disabled = false;
+        say(response?.error || "No se pudo anular el pago.", false);
+        return;
+      }
+      await reloadWith(member.id, "payment-message", "Pago anulado.");
+    }));
+  }
+
+  async function reloadWith(memberId, role, text) {
+    const response = await apiCall(`/v1/admin/members/${encodeURIComponent(memberId)}`);
+    if (!response?.member) return;
+    render(response.member);
+    onSaved?.();
+    const slot = dialog.querySelector(`[data-role="${role}"]`);
+    if (slot) {
+      slot.style.color = "var(--success)";
+      slot.textContent = text;
+      slot.scrollIntoView({ block: "nearest" });
+    }
   }
 
   function renderUpcoming(member) {
@@ -312,6 +471,15 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
           : " Atención: reemplaza el abono vigente y se pierden sus clases.";
       preview.textContent = `Cubre del ${formatIsoDate(start)} al ${formatIsoDate(periodEnd(start, type.duration_unit, type.duration_count))}${credits}.${effect}`;
     }
+    function updateAmount() {
+      const type = membershipTypes.find((t) => t.id === Number(form.elements.membership_type_id.value));
+      form.elements.amount.value = amountInputValue(type?.price);
+    }
+    form.elements.charge.addEventListener("change", () => {
+      form.elements.amount.disabled = form.elements.method.disabled = !form.elements.charge.checked;
+    });
+    form.elements.membership_type_id.addEventListener("change", updateAmount);
+    updateAmount();
     form.elements.membership_type_id.addEventListener("change", updatePreview);
     form.elements.start_date.addEventListener("input", updatePreview);
     updatePreview();
@@ -333,10 +501,14 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         body: JSON.stringify({
           membership_type_id: Number(form.elements.membership_type_id.value),
           start_date: form.elements.start_date.value,
+          ...(form.elements.charge.checked
+            ? { payment: { amount: form.elements.amount.value, method: form.elements.method.value } }
+            : {}),
         }),
       });
       submit.disabled = false;
       if (!response?.member) {
+        showFieldErrors(form, response?.fields);
         message.style.color = "var(--danger)";
         message.textContent = response?.error || "No se pudo asignar el abono.";
         return;
@@ -346,7 +518,8 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
       if (newMessage) {
         newMessage.style.color = "var(--success)";
         const last = (response.member.upcoming_contracts || []).at(-1);
-        newMessage.textContent = `Abono asignado: vence el ${formatIsoDate(last ? last.ends_on : response.member.plan_end_date)}.`;
+        const charged = form.elements.charge.checked ? ` Cobro registrado en ${METHOD_LABELS[form.elements.method.value].toLowerCase()}.` : "";
+        newMessage.textContent = `Abono asignado: vence el ${formatIsoDate(last ? last.ends_on : response.member.plan_end_date)}.${charged}`;
       }
       onSaved?.();
     });

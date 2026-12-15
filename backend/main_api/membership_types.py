@@ -6,6 +6,7 @@ quedan en los endpoints de app.py.
 from __future__ import annotations
 
 import calendar
+import re
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -32,6 +33,27 @@ def _parse_int(value: Any) -> int | None:
     if not text.lstrip('-').isdigit():
         raise ValueError
     return int(text)
+
+
+_THOUSANDS_RE = re.compile(r'^\d{1,3}(\.\d{3})+$')
+
+
+def parse_money(raw: Any) -> Decimal:
+    """Monto escrito a la argentina: "15.000", "15.000,50", "15000,5" o "15000.50". Lanza InvalidOperation."""
+    if isinstance(raw, bool):
+        raise InvalidOperation
+    if isinstance(raw, (int, float, Decimal)):
+        value = Decimal(str(raw))
+    else:
+        text = str(raw).strip().replace('$', '').replace(' ', '')
+        if ',' in text:
+            text = text.replace('.', '').replace(',', '.')  # el punto es de miles, la coma decimal
+        elif _THOUSANDS_RE.match(text):
+            text = text.replace('.', '')
+        value = Decimal(text)
+    if not value.is_finite():
+        raise InvalidOperation
+    return value
 
 
 def validate_membership_type(data: dict[str, Any], partial: bool = False) -> tuple[dict[str, Any], dict[str, str]]:
@@ -71,9 +93,7 @@ def validate_membership_type(data: dict[str, Any], partial: bool = False) -> tup
         try:
             if raw is None or isinstance(raw, bool) or str(raw).strip() == '':
                 raise InvalidOperation
-            price = Decimal(str(raw).strip().replace(',', '.'))
-            if not price.is_finite():
-                raise InvalidOperation
+            price = parse_money(raw)
         except InvalidOperation:
             errors['price'] = 'Precio inválido.'
         else:

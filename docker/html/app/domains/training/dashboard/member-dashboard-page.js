@@ -5,6 +5,7 @@ import { createUserContextHandlers } from '../../core/auth/user-context.js';
 import { createGymiaChatHandlers } from '../../engagement/gymia-chat/chat-service.js';
 import { createAdminPanelsHandlers } from '../../admin/management/admin-panels.js';
 import { createClassBookingsHandlers } from '../../admin/management/class-bookings.js';
+import { createCashHandlers } from '../../admin/management/cash.js';
 import { createMembershipTypesHandlers } from '../../admin/management/membership-types.js';
 import { createTrainingSectionHandlers } from '../member/training-sections.js';
 import { createProfileSectionHandlers } from '../../core/profile/profile-section.js';
@@ -33,6 +34,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminSchedules,
     } = createAdminPanelsHandlers({ apiCall, formatDate, navigate: navigateTo });
     const { loadAdminBookings } = createClassBookingsHandlers({ apiCall });
+    const { loadAdminCash } = createCashHandlers({ apiCall });
     const { loadMembershipTypes } = createMembershipTypesHandlers({ apiCall });
 
     const {
@@ -79,6 +81,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminDashboard,
         loadAdminUsers,
         loadAdminBookings,
+        loadAdminCash,
         loadMembershipTypes,
         loadAdminInvoices,
         loadAdminSchedules,
@@ -105,7 +108,7 @@ export function initMemberDashboardPage({ eventBus }) {
         const params = new URLSearchParams(window.location.search);
         const requestedPage = params.get('page');
         const allowedPagesByRole = {
-            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
+            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
             cliente: new Set(['dashboard', 'gymia', 'turnos', 'perfil', 'rutinas', 'progreso', 'facturacion', 'acceso']),
         };
         const allowedPages = allowedPagesByRole[role] || allowedPagesByRole.cliente;
