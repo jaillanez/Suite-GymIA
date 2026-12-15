@@ -46,6 +46,26 @@ services:
     networks:
       - gymia_network
 
+  # Avisos automáticos por WhatsApp (vencimiento del abono): misma imagen que la API, una pasada cada 15 minutos.
+  notifier:
+    build:
+      context: ../backend/main_api
+      dockerfile: Dockerfile
+    container_name: gymia_notifier
+    restart: unless-stopped
+    command: ["python", "notify_worker.py", "--loop", "900"]
+    environment:
+      DATABASE_URL: postgresql://gymia_user:${DB_PASSWORD:-gymia_secure_password_2024}@db:5432/gymia
+      SECRET_KEY: ${SECRET_KEY:-your-super-secret-key-change-in-production}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-your-jwt-secret-key}
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - gymia_network
+
   api_facturacion:
     build:
       context: ../backend/facturacion_api

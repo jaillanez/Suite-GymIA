@@ -110,6 +110,19 @@ export function createCashHandlers({ apiCall }) {
     if (message) showMessage(message.text, message.ok);
   }
 
+  function reminderBadge(reminder) {
+    if (!reminder) return "";
+    const states = {
+      sent: ["Aviso enviado", "var(--success)"],
+      failed: ["Aviso falló", "var(--danger)"],
+      skipped: ["Aviso no enviado", "var(--orange)"],
+      pending: ["Enviando aviso", "var(--text-muted)"],
+    };
+    const [text, color] = states[reminder.status] || [reminder.status, "var(--text-muted)"];
+    const when = reminder.sent_at ? ` ${new Date(reminder.sent_at + "Z").toLocaleDateString("es-AR", { day: "numeric", month: "numeric" })}` : "";
+    return `<span title="${escapeHtml(reminder.error || "")}" style="font-size:11px; font-weight:700; color:${color};">${escapeHtml(text + when)}</span>`;
+  }
+
   function renderExpiring() {
     const list = expiring.members.filter((m) => !branchId || !m.branch_id || String(m.branch_id) === branchId);
     const rows = list.map((m) => {
@@ -121,12 +134,15 @@ export function createCashHandlers({ apiCall }) {
         <li style="display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; align-items:center; padding:8px 0; border-top:1px solid var(--border);">
           <span style="font-size:13px;"><strong>${escapeHtml(name)}</strong> · ${escapeHtml(m.plan || "Abono")} · vence ${escapeHtml(whenText(m.days_left, m.plan_end_date))}
             ${m.balance > 0 ? ` · <strong style="color:var(--danger);">debe ${escapeHtml(formatPrice(m.balance))}</strong>` : ""}</span>
-          ${link}
+          <span style="display:flex; gap:8px; align-items:center;">${reminderBadge(m.reminder)}${link}</span>
         </li>`;
     }).join("");
     return `
       <section style="${CARD}">
         <h4 style="font-size:14px;">Vencen en los próximos ${EXPIRING_DAYS} días (sin renovar)</h4>
+        <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">${expiring.auto_whatsapp
+          ? "El aviso automático por WhatsApp está activado: el botón sirve para escribir de nuevo o a mano."
+          : "El aviso automático por WhatsApp está apagado (se activa en Config. Gimnasio): usá el botón para avisar a mano."}</p>
         ${expiring.error ? `<p style="color:var(--danger); font-size:13px;">${escapeHtml(expiring.error)}</p>` : ""}
         ${rows ? `<ul style="list-style:none; margin-top:6px;">${rows}</ul>` : '<p style="font-size:13px; color:var(--text-muted); margin-top:6px;">Nadie por vencer.</p>'}
       </section>`;

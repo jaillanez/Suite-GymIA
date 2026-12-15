@@ -50,6 +50,20 @@ from payments import (
     whatsapp_number,
 )
 from membership_types import parse_money
+from whatsapp import (
+    DEFAULT_DAYS_BEFORE,
+    DEFAULT_LANGUAGE,
+    DEFAULT_SEND_HOUR,
+    KIND_EXPIRY,
+    build_template_message,
+    is_send_time,
+    mask_token,
+    missing_for_enable,
+    parse_send_response,
+    reminder_params,
+    should_retry,
+    validate_whatsapp_settings,
+)
 from member_import import (
     ImportFileError,
     build_member_rows,
@@ -379,6 +393,42 @@ class Payment(db.Model):
     voided_at = db.Column(db.DateTime)
     voided_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     void_reason = db.Column(db.String(200))
+
+
+class WhatsAppSettings(db.Model):
+    """Credenciales y reglas del aviso automático por WhatsApp de un gimnasio. El token nunca sale de la API."""
+    __tablename__ = 'whatsapp_settings'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, unique=True)
+    enabled = db.Column(db.Boolean, nullable=False, default=False)
+    phone_number_id = db.Column(db.String(40))
+    access_token = db.Column(db.Text)
+    template_name = db.Column(db.String(512))
+    template_language = db.Column(db.String(10), nullable=False, default=DEFAULT_LANGUAGE)
+    days_before = db.Column(db.Integer, nullable=False, default=DEFAULT_DAYS_BEFORE)
+    send_hour = db.Column(db.Integer, nullable=False, default=DEFAULT_SEND_HOUR)
+    updated_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class WhatsAppNotification(db.Model):
+    """Un aviso por alumno y vencimiento: la clave única impide mandarlo dos veces."""
+    __tablename__ = 'whatsapp_notifications'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    kind = db.Column(db.String(30), nullable=False)
+    reference_date = db.Column(db.Date, nullable=False)
+    phone = db.Column(db.String(20))
+    status = db.Column(db.String(10), nullable=False, default='pending')  # pending, sent, failed, skipped
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    provider_message_id = db.Column(db.String(120))
+    error = db.Column(db.String(500))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    last_attempt_at = db.Column(db.DateTime)
+    sent_at = db.Column(db.DateTime)
+
+    __table_args__ = (db.UniqueConstraint('user_id', 'kind', 'reference_date', name='uq_whatsapp_notification'),)
 
 
 class CashClosure(db.Model):
@@ -4087,9 +4137,19 @@ def list_expiring_members():
         MembershipContract.user_id.in_([m.id for m in members]), MembershipContract.status == 'current')}
     paid = contracts_paid([c.id for c in current.values()])
     branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    reminders = {(r.user_id, r.reference_date): r for r in WhatsAppNotification.query.filter(
+        WhatsAppNotification.user_id.in_([m.id for m in members]), WhatsAppNotification.kind == KIND_EXPIRY)} if members else {}
+    wa_config = _whatsapp_config_for(gym_settings)
+
+    def reminder_payload(member):
+        row = reminders.get((member.id, member.plan_end_date))
+        return {'status': row.status, 'error': row.error,
+                'sent_at': row.sent_at.isoformat() if row.sent_at else None} if row else None
+
     return jsonify({
         'today': today.isoformat(),
         'gym_name': gym_settings.gym_name,
+        'auto_whatsapp': bool(wa_config and wa_config.enabled),
         'members': [{
             'id': m.id,
             'name': m.name,
@@ -4103,6 +4163,7 @@ def list_expiring_members():
             'balance': contract_money(current[m.id], paid)['balance'] if m.id in current else 0,
             'branch_id': m.branch_id,
             'branch_name': branch_names.get(m.branch_id),
+            'reminder': reminder_payload(m),
         } for m in members],
     })
 
@@ -4288,6 +4349,241 @@ def assign_unassigned_to_branch(branch_id):
                      detail=f'target={target};count={count}')
     db.session.commit()
     return jsonify({'success': True, 'count': count})
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp automático: aviso de vencimiento (API oficial de WhatsApp Cloud).
+# ---------------------------------------------------------------------------
+WHATSAPP_API_BASE = os.getenv('WHATSAPP_API_BASE', 'https://graph.facebook.com').rstrip('/')
+WHATSAPP_GRAPH_VERSION = os.getenv('WHATSAPP_GRAPH_VERSION', 'v23.0')
+
+
+def whatsapp_config_ready(config):
+    return bool(config) and not missing_for_enable(config.phone_number_id, bool(config.access_token), config.template_name)
+
+
+def send_whatsapp_template(config, to, params):
+    """Manda la plantilla por la API de Meta. Devuelve (enviado, id del mensaje, error)."""
+    url = f'{WHATSAPP_API_BASE}/{WHATSAPP_GRAPH_VERSION}/{config.phone_number_id}/messages'
+    try:
+        response = requests.post(
+            url, json=build_template_message(to, config.template_name, config.template_language, params),
+            headers={'Authorization': f'Bearer {config.access_token}'}, timeout=15)
+    except requests.RequestException as exc:
+        return False, None, f'No se pudo conectar con WhatsApp ({exc.__class__.__name__})'
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    return parse_send_response(response.status_code, body)
+
+
+def _reminder_plan_name(member):
+    current = MembershipContract.query.filter_by(user_id=member.id, status='current').order_by(MembershipContract.id.desc()).first()
+    return current.name if current else member.plan
+
+
+def expiry_reminder_candidates(gym_settings, days_before, today):
+    """Alumnos con el abono vigente que vence dentro de `days_before` días y todavía sin renovación cargada."""
+    renewed = db.session.query(MembershipContract.user_id).filter(MembershipContract.status == 'upcoming')
+    return User.query.filter(
+        User.gym_settings_id == gym_settings.id,
+        User.role == 'cliente',
+        User.plan_status == 'active',
+        User.plan_end_date >= today,
+        User.plan_end_date <= today + timedelta(days=days_before),
+        ~User.id.in_(renewed),
+    ).order_by(User.plan_end_date, User.id).all()
+
+
+def send_expiry_reminders(gym_settings, config, now, force=False):
+    """Manda los avisos de vencimiento pendientes de un gimnasio. Seguro de correr en paralelo y varias veces:
+    cada aviso se reserva con una fila única (alumno, vencimiento) antes de llamar a Meta."""
+    summary = {'sent': 0, 'failed': 0, 'skipped': 0, 'already': 0, 'reason': None}
+    if not config or not config.enabled or not whatsapp_config_ready(config):
+        summary['reason'] = 'disabled'
+        return summary
+    if not force and not is_send_time(now, config.send_hour):
+        summary['reason'] = 'before_send_hour'
+        return summary
+    utc_now = datetime.utcnow()
+    for member in expiry_reminder_candidates(gym_settings, config.days_before, now.date()):
+        number = whatsapp_number(member.phone)
+        row = (WhatsAppNotification.query
+               .filter_by(user_id=member.id, kind=KIND_EXPIRY, reference_date=member.plan_end_date)
+               .with_for_update(skip_locked=True).first())
+        if row:
+            retry_skipped = row.status == 'skipped' and number is not None  # Le corrigieron el celular.
+            if not retry_skipped and not should_retry(row.status, row.attempts, row.last_attempt_at, utc_now):
+                summary['already'] += 1
+                db.session.rollback()
+                continue
+        else:
+            row = WhatsAppNotification(gym_settings_id=gym_settings.id, user_id=member.id, kind=KIND_EXPIRY,
+                                       reference_date=member.plan_end_date, phone=number, status='pending')
+            db.session.add(row)
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()  # Otro proceso lo tomó en este instante.
+                summary['already'] += 1
+                continue
+        if not number:
+            row.status, row.error = 'skipped', 'Celular vacío o inválido: corregilo en la ficha'
+            summary['skipped'] += 1
+            db.session.commit()
+            continue
+        params = reminder_params(member.name, _reminder_plan_name(member), gym_settings.gym_name, member.plan_end_date)
+        ok, message_id, error = send_whatsapp_template(config, number, params)
+        row.attempts = int(row.attempts or 0) + 1
+        row.last_attempt_at = utc_now
+        row.phone = number
+        if ok:
+            row.status, row.provider_message_id, row.error, row.sent_at = 'sent', message_id, None, datetime.utcnow()
+            summary['sent'] += 1
+        else:
+            row.status, row.error = 'failed', error
+            summary['failed'] += 1
+        create_audit_log(f'whatsapp_reminder_{row.status}', 'whatsapp_notification', entity_id=row.id,
+                         detail=f'user_id={member.id};plan_end_date={member.plan_end_date};attempt={row.attempts}')
+        db.session.commit()
+    return summary
+
+
+def _whatsapp_config_for(gym_settings):
+    return WhatsAppSettings.query.filter_by(gym_settings_id=gym_settings.id).first()
+
+
+def _serialize_whatsapp(config, gym_settings):
+    config = config or WhatsAppSettings(enabled=False, template_language=DEFAULT_LANGUAGE,
+                                        days_before=DEFAULT_DAYS_BEFORE, send_hour=DEFAULT_SEND_HOUR)
+    rows = (WhatsAppNotification.query.filter_by(gym_settings_id=gym_settings.id)
+            .order_by(WhatsAppNotification.id.desc()).limit(30).all())
+    names = {u.id: f"{u.name} {u.last_name or ''}".strip()
+             for u in User.query.filter(User.id.in_([r.user_id for r in rows]))} if rows else {}
+    return {
+        'settings': {
+            'enabled': bool(config.enabled),
+            'phone_number_id': config.phone_number_id,
+            'template_name': config.template_name,
+            'template_language': config.template_language or DEFAULT_LANGUAGE,
+            'days_before': config.days_before or DEFAULT_DAYS_BEFORE,
+            'send_hour': DEFAULT_SEND_HOUR if config.send_hour is None else config.send_hour,
+            'token_configured': bool(config.access_token),
+            'token_hint': mask_token(config.access_token),
+        },
+        'missing': missing_for_enable(config.phone_number_id, bool(config.access_token), config.template_name),
+        'recent': [{
+            'id': r.id,
+            'member_id': r.user_id,
+            'member_name': names.get(r.user_id),
+            'plan_end_date': r.reference_date.isoformat(),
+            'status': r.status,
+            'attempts': r.attempts,
+            'error': r.error,
+            'sent_at': r.sent_at.isoformat() if r.sent_at else None,
+            'last_attempt_at': r.last_attempt_at.isoformat() if r.last_attempt_at else None,
+        } for r in rows],
+    }
+
+
+@app.route('/api/v1/admin/whatsapp', methods=['GET'])
+@jwt_required()
+def get_whatsapp_settings():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    return jsonify(_serialize_whatsapp(_whatsapp_config_for(gym_settings), gym_settings))
+
+
+@app.route('/api/v1/admin/whatsapp', methods=['PUT'])
+@jwt_required()
+def update_whatsapp_settings():
+    """Guarda los parámetros. El token solo se reemplaza si llega uno nuevo (o se borra con clear_token)."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return build_error_response('Datos inválidos', 400, 'validation_error')
+    values, errors = validate_whatsapp_settings(data)
+    token = str(data.get('access_token') or '').strip()
+    if len(token) > 2000 or (token and any(ch.isspace() for ch in token)):
+        errors['access_token'] = 'El token no parece válido: copialo entero, sin espacios.'
+
+    config = _whatsapp_config_for(gym_settings)
+    if not config:
+        config = WhatsAppSettings(gym_settings_id=gym_settings.id)
+        db.session.add(config)
+    for key, value in values.items():
+        setattr(config, key, value)
+    if token:
+        config.access_token = token
+    elif parse_bool(data.get('clear_token')):
+        config.access_token = None
+    if config.enabled:
+        missing = missing_for_enable(config.phone_number_id, bool(config.access_token), config.template_name)
+        if missing:
+            errors['enabled'] = 'Para activarlo falta cargar ' + ', '.join(missing) + '.'
+    if errors:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': ' '.join(errors.values()), 'code': 'validation_error',
+                        'fields': errors, 'correlation_id': getattr(g, 'correlation_id', None)}), 400
+    config.updated_by = admin_user.id
+    changed = sorted(set(values) | ({'access_token'} if token or parse_bool(data.get('clear_token')) else set()))
+    # Solo los nombres de los campos: el token no va al registro de auditoría.
+    create_audit_log('whatsapp_settings_updated', 'gym_settings', entity_id=gym_settings.id,
+                     actor_user_id=admin_user.id, detail='fields=' + ','.join(changed))
+    db.session.commit()
+    return jsonify({'success': True, **_serialize_whatsapp(config, gym_settings)})
+
+
+@app.route('/api/v1/admin/whatsapp/test', methods=['POST'])
+@jwt_required()
+def send_whatsapp_test():
+    """Manda la plantilla con datos de ejemplo a un número, para comprobar credenciales y plantilla."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    config = _whatsapp_config_for(gym_settings)
+    if not whatsapp_config_ready(config):
+        missing = missing_for_enable(*(config.phone_number_id, bool(config.access_token), config.template_name)
+                                     if config else (None, False, None))
+        return build_error_response('Falta cargar ' + ', '.join(missing), 400, 'whatsapp_not_configured')
+    number = whatsapp_number((request.get_json(silent=True) or {}).get('phone'))
+    if not number:
+        return build_error_response('Celular inválido: cargalo con característica, ej. 264 555-1234', 400, 'validation_error')
+    end = local_now().date() + timedelta(days=config.days_before or DEFAULT_DAYS_BEFORE)
+    ok, message_id, error = send_whatsapp_template(
+        config, number, reminder_params(admin_user.name, 'Abono de prueba', gym_settings.gym_name, end))
+    create_audit_log('whatsapp_test_sent' if ok else 'whatsapp_test_failed', 'gym_settings', entity_id=gym_settings.id,
+                     actor_user_id=admin_user.id, detail=f'to=***{number[-4:]}')
+    db.session.commit()
+    if not ok:
+        return build_error_response(f'WhatsApp rechazó el envío: {error}', 502, 'whatsapp_error')
+    return jsonify({'success': True, 'message_id': message_id, 'to': number})
+
+
+@app.route('/api/v1/admin/whatsapp/run', methods=['POST'])
+@jwt_required()
+def run_whatsapp_reminders():
+    """Manda ahora los avisos pendientes (sin esperar la hora configurada)."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    config = _whatsapp_config_for(gym_settings)
+    if not config or not config.enabled:
+        return build_error_response('Activá el aviso automático primero', 400, 'whatsapp_disabled')
+    summary = send_expiry_reminders(gym_settings, config, local_now(), force=True)
+    create_audit_log('whatsapp_reminders_run', 'gym_settings', entity_id=gym_settings.id, actor_user_id=admin_user.id,
+                     detail=';'.join(f'{k}={v}' for k, v in summary.items() if k != 'reason'))
+    db.session.commit()
+    return jsonify({'success': True, 'summary': summary,
+                    **_serialize_whatsapp(config, gym_settings)})
 
 
 def _serialize_staff(user, branch_names):

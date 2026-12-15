@@ -1,9 +1,11 @@
 import { APP_EVENTS } from '../../../core/events/event-types.js';
 import { createBranchesSectionHandlers } from './branches-section.js';
+import { createWhatsappSettingsHandlers } from './whatsapp-settings.js';
 
 export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', getToken, eventBus }) {
   const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024;
   const { loadBranches } = createBranchesSectionHandlers({ apiCall });
+  const { loadWhatsappSettings } = createWhatsappSettingsHandlers({ apiCall });
   let selectedLogoFile = null;
   let gymConfigInitialized = false;
 
@@ -76,6 +78,7 @@ export function createGymConfigSectionHandlers({ apiCall, apiBasePath = '/api', 
 
   async function loadGymConfig() {
     loadBranches();
+    loadWhatsappSettings();
     const data = await apiCall('/gym/settings');
     if (data && !data.error) {
       document.getElementById('gym-name').value = data.gym_name || '';

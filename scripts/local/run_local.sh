@@ -70,6 +70,10 @@ curl -sf "http://127.0.0.1:$API_PORT/api/v1/health" >/dev/null || fail "La API n
 "$PYTHON" "$ROOT/scripts/local/dev_server.py" "$ROOT/docker/html" "$WEB_PORT" "http://127.0.0.1:$API_PORT" &
 pids+=($!)
 
+# Avisos automáticos por WhatsApp: solo mandan si un gimnasio los activó en Config. Gimnasio.
+(cd "$API_DIR" && exec "$VENV/bin/python" notify_worker.py --loop 900) &
+pids+=($!)
+
 info "Listo: http://localhost:$WEB_PORT  (Ctrl+C para detener)"
 # bash 3.2 (macOS) no tiene `wait -n`: se sale cuando cualquiera de los dos procesos termina.
 while kill -0 "${pids[0]}" 2>/dev/null && kill -0 "${pids[1]}" 2>/dev/null; do
