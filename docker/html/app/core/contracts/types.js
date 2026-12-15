@@ -1,5 +1,5 @@
 /**
- * @typedef {'cliente'|'admin'} UserRole
+ * @typedef {'cliente'|'admin'|'recepcion'} UserRole
  */
 
 /**
@@ -16,7 +16,8 @@
  *   last_name?: string,
  *   current_weight?: number|null,
  *   target_weight?: number|null,
- *   height?: number|null
+ *   height?: number|null,
+ *   branch_id?: number|null
  * }} UserProfile
  */
 
@@ -81,7 +82,7 @@
  */
 
 /**
- * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-cash'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
+ * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-cash'|'admin-staff'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
  */
 
 export {};

@@ -1,5 +1,6 @@
 import { describeAffected } from "./class-bookings.js";
 import { escapeHtml } from "../../../core/security/html.js";
+import { isStaffUser, staffBranchId } from "../../../core/auth/current-user.js";
 import { mountMemberImport } from "./member-import.js";
 import { createMemberProfileHandlers } from "./member-profile.js";
 
@@ -56,7 +57,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
 
   async function loadBranchList() {
     const response = await apiCall("/v1/admin/branches");
-    branches = response?.branches || [];
+    // Recepción de una sucursal solo trabaja con la suya.
+    branches = (response?.branches || []).filter((b) => !staffBranchId() || b.id === staffBranchId());
   }
 
   const branchOptions = () => branches.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`).join("");
@@ -631,6 +633,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     }
 
     const [usersData] = await Promise.all([apiCall("/admin/users"), loadBranchList()]);
+    // Recepción no importa socios ni ajusta clases a mano: eso queda para el administrador.
+    const staff = isStaffUser();
 
     if (!usersData?.users) {
       container.innerHTML = '<p style="color:var(--danger);">Error al cargar los clientes</p>';
@@ -671,8 +675,8 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
               <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_until ? formatDate(user.class_credits_until) : "-"}</td>
               <td style="padding:12px 8px; text-align:right; white-space:nowrap;">
                 ${user.role === "cliente" ? `<button type="button" class="user-profile-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer; font-size:12px;">Ficha</button>` : ""}
-                <button type="button" class="user-edit-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
-                <button type="button" class="user-add-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>
+                ${staff ? "" : `<button type="button" class="user-edit-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
+                <button type="button" class="user-add-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>`}
               </td>
             </tr>
           `,
@@ -769,10 +773,12 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
       onSaved: () => loadAdminUsers(),
     });
 
-    mountMemberImport(document.getElementById("admin-member-import"), {
-      apiCall,
-      onImported: () => loadAdminUsers(),
-    });
+    if (!staff) {
+      mountMemberImport(document.getElementById("admin-member-import"), {
+        apiCall,
+        onImported: () => loadAdminUsers(),
+      });
+    }
 
     const form = document.getElementById("admin-create-client-form");
     const message = document.getElementById("admin-users-message");

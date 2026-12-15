@@ -88,12 +88,21 @@ def get_authenticated_user():
     return User.query.get(user_id)
 
 
-def require_admin_or_403(require_gym=True):
+STAFF_ROLE = 'recepcion'
+
+
+def is_active_staff(user):
+    """Usuario de recepción habilitado y atado a un gimnasio."""
+    return bool(user and user.role == STAFF_ROLE and user.app_access_enabled is not False and user.gym_settings_id)
+
+
+def require_admin_or_403(require_gym=True, allow_staff=False):
     """Admin autenticado. Por defecto exige que tenga gimnasio: sin él, los filtros por tenant
     de los endpoints quedarían vacíos y verían datos de todos los gimnasios.
-    Solo la configuración del propio gimnasio (crearlo, subir logo) usa require_gym=False."""
+    Solo la configuración del propio gimnasio (crearlo, subir logo) usa require_gym=False.
+    allow_staff deja pasar también a recepción (turnos, alumnos, cobros y caja)."""
     user = get_authenticated_user()
-    if not user or user.role != 'admin':
+    if not user or (user.role != 'admin' and not (allow_staff and is_active_staff(user))):
         return None, build_error_response('Acceso denegado', 403, 'forbidden')
     if require_gym and not get_gym_settings_for_user(user):
         return None, build_error_response(
@@ -883,6 +892,19 @@ def visible_branch_filter(user, gym_settings):
     return db.or_(ClassSession.branch_id.is_(None), ClassSession.branch_id == user.branch_id)
 
 
+def staff_branch_id(user, gym_settings):
+    """Sucursal a la que está limitada recepción, o None si ve todo el gimnasio."""
+    if not user or user.role != STAFF_ROLE or not user.branch_id or not gym_settings:
+        return None
+    return user.branch_id if active_branches(gym_settings.id) else None
+
+
+def staff_sees_branch(user, gym_settings, branch_id):
+    """Recepción limitada a una sucursal ve lo de su sucursal y lo que todavía no tiene sucursal."""
+    limit = staff_branch_id(user, gym_settings)
+    return limit is None or branch_id is None or branch_id == limit
+
+
 def get_branch_error(user, session):
     """Motivo por el que el alumno no puede usar la sucursal de esa clase, o None."""
     user_gym = get_gym_settings_for_user(user)
@@ -1031,6 +1053,7 @@ def serialize_payment(payment, names):
         'contract_name': names['contracts'].get(payment.contract_id),
         'branch_id': payment.branch_id,
         'branch_name': names['branches'].get(payment.branch_id),
+        'created_by': payment.created_by,
         'created_by_name': names['users'].get(payment.created_by),
         'voided': payment.voided_at is not None,
         'void_reason': payment.void_reason,
@@ -1062,6 +1085,12 @@ def resolve_payment_branch(gym_settings, member, raw_branch):
 
 def add_payment(admin_user, gym_settings, values, member=None, contract=None, raw_branch=None):
     """Registra el movimiento si la caja de ese día está abierta. Devuelve (pago, error)."""
+    limit = staff_branch_id(admin_user, gym_settings)
+    if limit:
+        # Recepción limitada a una sucursal mueve plata solo en la suya.
+        if raw_branch not in (None, '') and str(raw_branch) != str(limit):
+            return None, build_error_response('Solo podés registrar movimientos en tu sucursal', 403, 'forbidden')
+        raw_branch = limit
     branch_id, branch_error = resolve_payment_branch(gym_settings, member, raw_branch)
     if branch_error:
         return None, build_error_response(branch_error, 400, 'validation_error')
@@ -1315,6 +1344,8 @@ def login():
 
     if not user or not is_valid:
         return jsonify({'error': 'Credenciales inválidas'}), 401
+    if user.app_access_enabled is False:
+        return jsonify({'error': 'Tu acceso está deshabilitado: consultá con el gimnasio'}), 403
     
     current_credits = normalize_user_class_credits(user)
     db.session.commit()
@@ -1369,6 +1400,7 @@ def get_current_user():
         'current_weight': user.current_weight,
         'target_weight': user.target_weight,
         'height': user.height,
+        'branch_id': user.branch_id,
         'role': user.role or 'cliente'
     })
 
@@ -2028,13 +2060,16 @@ def list_class_sessions():
     return jsonify({'sessions': payload})
 
 
-def _get_session_for_admin(session_id):
-    """Devuelve (admin, clase, None) o (None, None, respuesta_error). 404 también para clases de otro gimnasio."""
-    admin_user, forbidden = require_admin_or_403()
+def _get_session_for_admin(session_id, allow_staff=False):
+    """Devuelve (admin, clase, None) o (None, None, respuesta_error). 404 también para clases de otro gimnasio
+    (o de otra sucursal, para recepción limitada a la suya)."""
+    admin_user, forbidden = require_admin_or_403(allow_staff=allow_staff)
     if forbidden:
         return None, None, forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
     session = db.session.get(ClassSession, session_id)
-    if not session or session.gym_settings_id != get_gym_settings_for_user(admin_user).id:
+    if (not session or session.gym_settings_id != gym_settings.id
+            or not staff_sees_branch(admin_user, gym_settings, session.branch_id)):
         return None, None, build_error_response('Clase no encontrada', 404, 'not_found')
     return admin_user, session, None
 
@@ -2153,14 +2188,17 @@ def delete_class_session(session_id):
     """Elimina la clase y devuelve las clases a los anotados.
 
     En una serie semanal detiene la repetición desde esa fecha; con ?scope=single suspende solo esa fecha.
+    Recepción puede suspender una fecha, pero no detener una serie.
     """
-    user, session, error = _get_session_for_admin(session_id)
+    user, session, error = _get_session_for_admin(session_id, allow_staff=True)
     if error:
         return error
+    single = request.args.get('scope') == 'single'
+    if user.role == STAFF_ROLE and session.recurrence_id and not single:
+        return build_error_response('Recepción solo puede suspender una fecha de la clase', 403, 'forbidden')
     if session.starts_at <= local_now():
         return build_error_response('La clase ya empezó: no se puede eliminar', 400, 'validation_error')
 
-    single = request.args.get('scope') == 'single'
     affected = release_session_bookings(session)
     if session.recurrence_id and single:
         # Se conserva la fila inactiva: si se borrara, la serie la volvería a generar.
@@ -2311,7 +2349,7 @@ def _cancel_own_booking(user, booking, session, action):
 @jwt_required()
 def list_day_classes_for_admin():
     """Clases de un día con sus anotados y la lista de espera."""
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym_settings = get_gym_settings_for_user(admin_user)
@@ -2328,6 +2366,7 @@ def list_day_classes_for_admin():
         ClassSession.starts_at >= start,
         ClassSession.starts_at < start + timedelta(days=1),
     ).order_by(ClassSession.starts_at, ClassSession.id).all()
+    sessions = [item for item in sessions if staff_sees_branch(admin_user, gym_settings, item.branch_id)]
     ids = [item.id for item in sessions]
 
     member_rows = ClassBooking.query.filter(ClassBooking.session_id.in_(ids)).all()
@@ -2381,7 +2420,7 @@ def list_day_classes_for_admin():
 @app.route('/api/v1/admin/class-sessions/<int:session_id>/bookings', methods=['POST'])
 @jwt_required()
 def book_class_for_member(session_id):
-    admin_user, session, error = _get_session_for_admin(session_id)
+    admin_user, session, error = _get_session_for_admin(session_id, allow_staff=True)
     if error:
         return error
     endpoint = f'/api/v1/admin/class-sessions/{session_id}/bookings'
@@ -2433,7 +2472,7 @@ def book_class_for_member(session_id):
 @jwt_required()
 def cancel_member_booking(session_id, kind, booking_id):
     """El gimnasio anula un turno y decide si devuelve la clase (?refund=true|false), también con la clase ya dada."""
-    admin_user, session, error = _get_session_for_admin(session_id)
+    admin_user, session, error = _get_session_for_admin(session_id, allow_staff=True)
     if error:
         return error
     refund = request.args.get('refund')
@@ -2729,14 +2768,18 @@ def webhook_mercadopago():
 @app.route('/api/admin/users', methods=['GET'])
 @jwt_required()
 def get_all_users():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
 
     gym_settings = get_gym_settings_for_user(admin_user)
-    user_query = User.query
-    if gym_settings:
-        user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
+    # El equipo (recepción) se administra aparte; recepción solo ve alumnos.
+    user_query = User.query.filter(User.gym_settings_id == gym_settings.id, User.role != STAFF_ROLE)
+    if admin_user.role == STAFF_ROLE:
+        user_query = user_query.filter(User.role == 'cliente')
+    limit = staff_branch_id(admin_user, gym_settings)
+    if limit:
+        user_query = user_query.filter(db.or_(User.branch_id == limit, User.branch_id.is_(None)))
 
     users = user_query.all()
     refresh_class_credits(users)
@@ -2772,7 +2815,7 @@ def get_all_users():
 @app.route('/api/v1/admin/gyms', methods=['GET'])
 @jwt_required()
 def list_gyms_for_admin_assignment():
-    user, forbidden = require_admin_or_403()
+    user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
 
@@ -2798,7 +2841,7 @@ def list_gyms_for_admin_assignment():
 @app.route('/api/v1/admin/users', methods=['POST'])
 @jwt_required()
 def create_user_as_admin():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
 
@@ -2811,7 +2854,13 @@ def create_user_as_admin():
     password = data.get('password') or ''
     profile, field_errors = validate_member_update({
         key: data.get(key) for key in ('name', 'last_name', 'email', 'dni', 'phone', 'birth_date')})
-    branch_id, branch_error = resolve_branch_id(gym_settings.id, data.get('branch_id'))
+    staff_limit = staff_branch_id(admin_user, gym_settings)
+    raw_branch = data.get('branch_id')
+    if staff_limit and raw_branch in (None, ''):
+        raw_branch = staff_limit  # Recepción carga en su sucursal sin tener que elegirla.
+    branch_id, branch_error = resolve_branch_id(gym_settings.id, raw_branch)
+    if not branch_error and staff_limit and branch_id != staff_limit:
+        branch_error = 'Solo podés cargar alumnos en tu sucursal.'
     if branch_error:
         field_errors['branch_id'] = branch_error
     if password and not field_errors.get('email') and not profile.get('email'):
@@ -3221,8 +3270,9 @@ def _imported_class_credits(membership_type, data):
 
 
 def _get_member_for_admin(member_id):
-    """Devuelve (admin, socio, None) o (None, None, respuesta_error). El socio debe ser del gimnasio del admin."""
-    admin_user, forbidden = require_admin_or_403()
+    """Devuelve (admin, socio, None) o (None, None, respuesta_error). El socio debe ser del gimnasio del admin
+    (y de su sucursal, para recepción limitada a una). Recepción puede todo lo de la ficha."""
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return None, None, forbidden
     admin_gym = get_gym_settings_for_user(admin_user)
@@ -3230,7 +3280,8 @@ def _get_member_for_admin(member_id):
         return None, None, build_error_response('Configurá tu gimnasio primero', 400, 'gym_not_configured')
     member = User.query.get(member_id)
     # 404 también para socios de otro gimnasio: no revelar que existen.
-    if not member or member.role != 'cliente' or member.gym_settings_id != admin_gym.id:
+    if (not member or member.role != 'cliente' or member.gym_settings_id != admin_gym.id
+            or not staff_sees_branch(admin_user, admin_gym, member.branch_id)):
         return None, None, build_error_response('Socio no encontrado', 404, 'not_found')
     return admin_user, member, None
 
@@ -3314,6 +3365,9 @@ def update_member_profile(member_id):
     changes, field_errors = validate_member_update(data)
     if branch_given:
         changes['branch_id'], branch_error = resolve_branch_id(member.gym_settings_id, branch_raw)
+        if not branch_error and changes['branch_id'] != member.branch_id and staff_branch_id(
+                admin_user, get_gym_settings_for_user(admin_user)) not in (None, changes['branch_id']):
+            branch_error = 'Solo podés asignar alumnos a tu sucursal.'
         if branch_error:
             field_errors['branch_id'] = branch_error
     if not field_errors and changes.get('email') and changes['email'] != member.email:
@@ -3436,7 +3490,7 @@ def _get_membership_type_for_admin(type_id):
 @app.route('/api/v1/admin/membership-types', methods=['GET'])
 @jwt_required()
 def list_membership_types():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym = get_gym_settings_for_user(admin_user)
@@ -3678,7 +3732,7 @@ def cancel_upcoming_contract(member_id, contract_id):
 @app.route('/api/v1/admin/payments', methods=['POST'])
 @jwt_required()
 def create_payment():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym_settings = get_gym_settings_for_user(admin_user)
@@ -3720,7 +3774,7 @@ def create_payment():
 @app.route('/api/v1/admin/payments/<int:payment_id>/void', methods=['POST'])
 @jwt_required()
 def void_payment(payment_id):
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym_settings = get_gym_settings_for_user(admin_user)
@@ -3731,6 +3785,11 @@ def void_payment(payment_id):
     payment = Payment.query.filter_by(id=payment_id, gym_settings_id=gym_settings.id).populate_existing().first()
     if not payment:
         return build_error_response('Movimiento no encontrado', 404, 'not_found')
+    if admin_user.role == STAFF_ROLE and not (
+            payment.created_by == admin_user.id and payment.paid_on == local_now().date()
+            and staff_sees_branch(admin_user, gym_settings, payment.branch_id)):
+        return build_error_response('Recepción solo anula movimientos propios del día: pedíselo al administrador',
+                                    403, 'forbidden')
     if payment.voided_at:
         return build_error_response('Ese movimiento ya estaba anulado', 409, 'conflict')
     if find_cash_closure(gym_settings, payment.paid_on, payment.branch_id):
@@ -3745,8 +3804,11 @@ def void_payment(payment_id):
     return jsonify({'success': True, 'payment': serialize_payment(payment, payment_names([payment]))})
 
 
-def _cash_request_scope(gym_settings, raw_day, raw_branch):
-    """(día, sucursal, error) de la caja pedida."""
+def _cash_request_scope(gym_settings, raw_day, raw_branch, user=None):
+    """(día, sucursal, error) de la caja pedida. Recepción limitada ve solo la caja de su sucursal."""
+    limit = staff_branch_id(user, gym_settings)
+    if limit and cash_scope(gym_settings, limit):
+        raw_branch = limit
     today = local_now().date()
     day = parse_iso_date(raw_day) if raw_day else today
     if not day or day > today:
@@ -3782,11 +3844,12 @@ def _summary_payload(movements):
 @app.route('/api/v1/admin/cash', methods=['GET'])
 @jwt_required()
 def get_cash_day():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym_settings = get_gym_settings_for_user(admin_user)
-    day, branch_id, error = _cash_request_scope(gym_settings, request.args.get('date'), request.args.get('branch_id'))
+    day, branch_id, error = _cash_request_scope(gym_settings, request.args.get('date'), request.args.get('branch_id'),
+                                                admin_user)
     if error:
         return error
     per_branch = bool(gym_settings.cash_per_branch and active_branches(gym_settings.id))
@@ -3816,6 +3879,8 @@ def get_cash_day():
         'today': local_now().date().isoformat(),
         'cash_per_branch': per_branch,
         'branch_id': branch_id if per_branch else None,
+        # Recepción limitada a una sucursal no elige caja.
+        'branch_locked': bool(per_branch and staff_branch_id(admin_user, gym_settings)),
         'movements': [serialize_payment(p, names) for p in movements],
         'summary': summary,
         'closable': closable,
@@ -3827,12 +3892,12 @@ def get_cash_day():
 @app.route('/api/v1/admin/cash/close', methods=['POST'])
 @jwt_required()
 def close_cash_day():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym_settings = get_gym_settings_for_user(admin_user)
     data = request.get_json(silent=True) or {}
-    day, branch_id, error = _cash_request_scope(gym_settings, data.get('date'), data.get('branch_id'))
+    day, branch_id, error = _cash_request_scope(gym_settings, data.get('date'), data.get('branch_id'), admin_user)
     if error:
         return error
     if gym_settings.cash_per_branch and active_branches(gym_settings.id) and not branch_id:
@@ -3867,7 +3932,7 @@ def close_cash_day():
 @jwt_required()
 def list_expiring_members():
     """Abonos que vencen en los próximos días y todavía no tienen renovación, para avisar por WhatsApp."""
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym_settings = get_gym_settings_for_user(admin_user)
@@ -3883,6 +3948,7 @@ def list_expiring_members():
         User.plan_end_date <= today + timedelta(days=days),
         ~User.id.in_(renewed),
     ).order_by(User.plan_end_date, User.name).all()
+    members = [m for m in members if staff_sees_branch(admin_user, gym_settings, m.branch_id)]
     current = {c.user_id: c for c in MembershipContract.query.filter(
         MembershipContract.user_id.in_([m.id for m in members]), MembershipContract.status == 'current')}
     paid = contracts_paid([c.id for c in current.values()])
@@ -3993,7 +4059,7 @@ def _read_branch_data(gym_settings_id, exclude_id=None):
 @app.route('/api/v1/admin/branches', methods=['GET'])
 @jwt_required()
 def list_branches():
-    admin_user, forbidden = require_admin_or_403()
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
     if forbidden:
         return forbidden
     gym = get_gym_settings_for_user(admin_user)
@@ -4090,6 +4156,156 @@ def assign_unassigned_to_branch(branch_id):
     return jsonify({'success': True, 'count': count})
 
 
+def _serialize_staff(user, branch_names):
+    return {
+        'id': user.id,
+        'name': user.name,
+        'last_name': user.last_name,
+        'email': user.email,
+        'phone': user.phone,
+        'branch_id': user.branch_id,
+        'branch_name': branch_names.get(user.branch_id),
+        'active': user.app_access_enabled is not False,
+        'created_at': user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+def _staff_fields(data, gym_settings, creating):
+    """Valida los datos de un usuario de recepción. Devuelve (cambios, errores por campo)."""
+    profile_keys = [key for key in ('name', 'last_name', 'email', 'phone') if key in data or creating]
+    changes, errors = validate_member_update({key: data.get(key) for key in profile_keys})
+    if 'email' in changes and not changes['email']:
+        errors['email'] = 'El email es obligatorio: lo usa para iniciar sesión.'
+    if 'branch_id' in data:
+        # Sin sucursal, recepción trabaja con todas.
+        if data['branch_id'] in (None, ''):
+            changes['branch_id'] = None
+        else:
+            branch = next((b for b in active_branches(gym_settings.id) if str(b.id) == str(data['branch_id'])), None)
+            if branch:
+                changes['branch_id'] = branch.id
+            else:
+                errors['branch_id'] = 'Sucursal inválida'
+    if creating or data.get('password'):
+        password_error = validate_new_password(data.get('password'))
+        if password_error:
+            errors['password'] = password_error
+    if 'active' in data:
+        changes['app_access_enabled'] = parse_bool(data['active'])
+    return changes, errors
+
+
+def _staff_fields_error(errors):
+    return jsonify({
+        'success': False,
+        'error': ' '.join(errors.values()),
+        'code': 'validation_error',
+        'fields': errors,
+        'correlation_id': getattr(g, 'correlation_id', None),
+    }), 400
+
+
+@app.route('/api/v1/admin/staff', methods=['GET'])
+@jwt_required()
+def list_staff():
+    """Usuarios de recepción del gimnasio."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    staff = User.query.filter_by(gym_settings_id=gym_settings.id, role=STAFF_ROLE).order_by(User.name, User.id).all()
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    return jsonify({'staff': [_serialize_staff(user, branch_names) for user in staff]})
+
+
+@app.route('/api/v1/admin/staff', methods=['POST'])
+@jwt_required()
+def create_staff():
+    """Alta de un usuario de recepción: maneja turnos, alumnos, cobros y caja, sin tocar la configuración."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    endpoint = '/api/v1/admin/staff'
+    replay, idempotency_key = replay_idempotent_response(endpoint, admin_user.id)
+    if replay:
+        return replay
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return build_error_response('Datos inválidos', 400, 'validation_error')
+    data.setdefault('branch_id', None)
+    changes, errors = _staff_fields(data, gym_settings, creating=True)
+    changes.pop('app_access_enabled', None)
+    if not errors.get('email') and User.query.filter_by(email=changes.get('email')).first():
+        errors['email'] = 'El email ya está registrado'
+    if errors:
+        return _staff_fields_error(errors)
+
+    user = User(
+        **changes,
+        password=bcrypt.generate_password_hash(data['password']).decode('utf-8'),
+        avatar_initials=''.join(part[0] for part in changes['name'].split())[:2].upper() or 'R',
+        role=STAFF_ROLE,
+        gym_settings_id=gym_settings.id,
+        app_access_enabled=True,
+        plan=null(),
+        plan_status='inactive',
+    )
+    db.session.add(user)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        return build_error_response('El email ya está registrado', 409, 'conflict')
+    create_audit_log('staff_user_created', 'user', entity_id=user.id, actor_user_id=admin_user.id,
+                     detail=f'gym_settings_id={gym_settings.id};branch_id={user.branch_id}')
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    payload = {'success': True, 'staff': _serialize_staff(user, branch_names)}
+    store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 201)
+    db.session.commit()
+    return jsonify(payload), 201
+
+
+@app.route('/api/v1/admin/staff/<int:staff_id>', methods=['PATCH'])
+@jwt_required()
+def update_staff(staff_id):
+    """Edita datos, sucursal o contraseña de recepción, o le corta el acceso (active=false). No se borra: queda
+    como autor de cobros y turnos."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    user = User.query.filter_by(id=staff_id, gym_settings_id=gym_settings.id, role=STAFF_ROLE).first()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return build_error_response('No hay cambios para guardar', 400, 'validation_error')
+    changes, errors = _staff_fields(data, gym_settings, creating=False)
+    if not errors.get('email') and changes.get('email') and changes['email'] != user.email:
+        if User.query.filter(User.email == changes['email'], User.id != user.id).first():
+            errors['email'] = 'El email ya está registrado'
+    if errors:
+        return _staff_fields_error(errors)
+
+    changed = sorted(key for key, value in changes.items() if getattr(user, key) != value)
+    for key in changed:
+        setattr(user, key, changes[key])
+    if data.get('password'):
+        user.password = bcrypt.generate_password_hash(data['password']).decode('utf-8')
+        changed.append('password')
+    if changed:
+        create_audit_log('staff_user_updated', 'user', entity_id=user.id, actor_user_id=admin_user.id,
+                         detail='fields=' + ','.join(changed))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return build_error_response('El email ya está registrado', 409, 'conflict')
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    return jsonify({'success': True, 'changed_fields': changed, 'staff': _serialize_staff(user, branch_names)})
+
+
 @app.route('/api/admin/dashboard', methods=['GET'])
 @jwt_required()
 def get_admin_dashboard():
@@ -4099,7 +4315,7 @@ def get_admin_dashboard():
 
     gym_settings = get_gym_settings_for_user(user)
 
-    user_query = User.query
+    user_query = User.query.filter(User.role != STAFF_ROLE)
     if gym_settings:
         user_query = user_query.filter(User.gym_settings_id == gym_settings.id)
 
@@ -4487,6 +4703,11 @@ def send_support_message(conversation_id):
 def get_gym_settings():
     user_id = int(get_jwt_identity())
     settings = GymSettings.query.filter_by(admin_id=user_id).first()
+    if not settings:
+        # Recepción ve el nombre y los colores de su gimnasio (solo lectura).
+        viewer = db.session.get(User, user_id)
+        if is_active_staff(viewer):
+            settings = db.session.get(GymSettings, viewer.gym_settings_id)
     
     if not settings:
         return jsonify({

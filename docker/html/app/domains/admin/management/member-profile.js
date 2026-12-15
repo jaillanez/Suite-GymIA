@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { canVoidMovement } from "../../../core/auth/current-user.js";
 import { amountInputValue, METHOD_LABELS, methodOptions, showFieldErrors, todayIso } from "./payment-fields.js";
 import { describeClasses, describeDuration, formatIsoDate, formatPrice, newIdempotencyKey, periodEnd } from "./membership-types.js";
 
@@ -276,6 +277,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         </span>
         ${p.voided
           ? `<span style="font-size:11px; color:var(--text-muted);">Anulado: ${escapeHtml(p.void_reason)}</span>`
+          : !canVoidMovement(p, todayIso()) ? ""
           : `<button type="button" data-void-payment="${escapeHtml(p.id)}" style="${BTN_SECONDARY} padding:5px 10px; font-size:12px;">Anular</button>`}
       </li>`).join("");
     return `

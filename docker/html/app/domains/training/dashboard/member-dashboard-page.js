@@ -6,6 +6,7 @@ import { createGymiaChatHandlers } from '../../engagement/gymia-chat/chat-servic
 import { createAdminPanelsHandlers } from '../../admin/management/admin-panels.js';
 import { createClassBookingsHandlers } from '../../admin/management/class-bookings.js';
 import { createCashHandlers } from '../../admin/management/cash.js';
+import { createStaffHandlers } from '../../admin/management/staff.js';
 import { createMembershipTypesHandlers } from '../../admin/management/membership-types.js';
 import { createTrainingSectionHandlers } from '../member/training-sections.js';
 import { createProfileSectionHandlers } from '../../core/profile/profile-section.js';
@@ -35,6 +36,7 @@ export function initMemberDashboardPage({ eventBus }) {
     } = createAdminPanelsHandlers({ apiCall, formatDate, navigate: navigateTo });
     const { loadAdminBookings } = createClassBookingsHandlers({ apiCall });
     const { loadAdminCash } = createCashHandlers({ apiCall });
+    const { loadAdminStaff } = createStaffHandlers({ apiCall });
     const { loadMembershipTypes } = createMembershipTypesHandlers({ apiCall });
 
     const {
@@ -82,6 +84,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminUsers,
         loadAdminBookings,
         loadAdminCash,
+        loadAdminStaff,
         loadMembershipTypes,
         loadAdminInvoices,
         loadAdminSchedules,
@@ -108,11 +111,12 @@ export function initMemberDashboardPage({ eventBus }) {
         const params = new URLSearchParams(window.location.search);
         const requestedPage = params.get('page');
         const allowedPagesByRole = {
-            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
+            recepcion: new Set(['admin-bookings', 'admin-users', 'admin-cash']),
+            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-staff', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
             cliente: new Set(['dashboard', 'gymia', 'turnos', 'perfil', 'rutinas', 'progreso', 'facturacion', 'acceso']),
         };
         const allowedPages = allowedPagesByRole[role] || allowedPagesByRole.cliente;
-        const fallbackPage = role === 'admin' ? 'admin-dashboard' : 'dashboard';
+        const fallbackPage = { admin: 'admin-dashboard', recepcion: 'admin-bookings' }[role] || 'dashboard';
         return allowedPages.has(requestedPage) ? requestedPage : fallbackPage;
     }
 

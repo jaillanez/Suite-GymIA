@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { canVoidMovement } from "../../../core/auth/current-user.js";
 import { formatIsoDate, formatPrice, newIdempotencyKey } from "./membership-types.js";
 import { METHOD_LABELS, methodOptions, showFieldErrors } from "./payment-fields.js";
 
@@ -69,6 +70,8 @@ export function createCashHandlers({ apiCall }) {
     }
     cash = response;
     day = response.date;
+    // Recepción de una sucursal con cajas separadas ve siempre la de su sucursal.
+    if (response.branch_locked) branchId = String(response.branch_id);
     render(message);
   }
 
@@ -84,7 +87,11 @@ export function createCashHandlers({ apiCall }) {
           </div>
           ${day < cash.today ? `<button type="button" data-day="${addDays(day, 1)}" aria-label="Día siguiente" style="${BTN_SECONDARY}">▶</button>
             <button type="button" data-day="${cash.today}" style="${BTN_SECONDARY}">Hoy</button>` : ""}
-          ${branches.length ? `
+          ${cash.branch_locked ? `
+            <div>
+              <span style="${LABEL}">Sucursal</span>
+              <strong style="font-size:13px;">${escapeHtml(branches.find((b) => String(b.id) === branchId)?.name || "")}</strong>
+            </div>` : branches.length ? `
             <div>
               <label for="cash-branch" style="${LABEL}">Sucursal</label>
               <select id="cash-branch" style="${INPUT}">
@@ -164,7 +171,7 @@ export function createCashHandlers({ apiCall }) {
           <td style="${TD} font-size:12px; color:var(--text-muted);">${escapeHtml(p.created_by_name || "")}</td>
           <td style="${TD} text-align:right;">${p.voided
             ? `<span style="font-size:11px; color:var(--text-muted);">Anulado: ${escapeHtml(p.void_reason)}</span>`
-            : canVoid ? `<button type="button" data-void="${escapeHtml(p.id)}" style="${BTN_SECONDARY}">Anular</button>` : ""}</td>
+            : canVoid && canVoidMovement(p, cash.today) ? `<button type="button" data-void="${escapeHtml(p.id)}" style="${BTN_SECONDARY}">Anular</button>` : ""}</td>
         </tr>`;
     }).join("");
     return `

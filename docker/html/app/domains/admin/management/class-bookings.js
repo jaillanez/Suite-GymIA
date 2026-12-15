@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { staffBranchId } from "../../../core/auth/current-user.js";
 import { newIdempotencyKey } from "./membership-types.js";
 
 const INPUT = "padding:9px 10px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font:inherit; font-size:13px;";
@@ -45,7 +46,8 @@ export function createClassBookingsHandlers({ apiCall }) {
     root().innerHTML = '<div class="loading">Cargando turnos...</div>';
     const [usersResponse, branchesResponse] = await Promise.all([apiCall("/admin/users"), apiCall("/v1/admin/branches")]);
     members = (usersResponse?.users || []).filter((user) => user.role === "cliente");
-    branches = (branchesResponse?.branches || []).filter((branch) => branch.is_active !== false);
+    // Recepción de una sucursal ya recibe solo sus clases: no hay sucursal para elegir.
+    branches = staffBranchId() ? [] : (branchesResponse?.branches || []).filter((branch) => branch.is_active !== false);
     if (!branches.some((branch) => String(branch.id) === branchId)) branchId = "";
     await loadDay();
   }
