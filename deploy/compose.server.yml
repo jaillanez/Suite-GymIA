@@ -1,0 +1,111 @@
+# Suite GymIA en el servidor compartido (junto a suite-turnos, suite-notarial y los demás).
+# Independiente del resto: proyecto, base, volúmenes, red y claves propios. Lo único compartido
+# es el Caddy de suite-turnos, que publica el dominio y pone el HTTPS: el contenedor web se une
+# a su red `edge` y Caddy le pasa el tráfico por nombre (suite-gymia-web).
+#
+# Uso (desde /opt/suite-gymia):  ./deploy/deploy.sh
+name: suite-gymia
+
+x-api-env: &api-env
+  env_file:
+    - .env.server
+  environment:
+    # La URL se arma acá con la contraseña del .env.server. Driver explícito: SQLAlchemy 2.1
+    # usa psycopg 3 por defecto y la imagen trae psycopg2.
+    DATABASE_URL: postgresql+psycopg2://gymia_user:${DB_PASSWORD:?falta en .env.server}@postgres:5432/gymia
+    UPLOAD_FOLDER: /app/uploads
+    DEBUG: "false"
+    FLASK_ENV: production
+    GYM_TIMEZONE: America/Argentina/Buenos_Aires
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: gymia
+      POSTGRES_USER: gymia_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?falta en .env.server}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gymia_user -d gymia"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+    cpus: 1.0
+    networks: [interna]
+
+  # Crea o actualiza las tablas (create_all + ensure_schema_updates) una sola vez, antes de la
+  # API: así los 4 workers de gunicorn no compiten creando las mismas tablas en una base nueva.
+  migrate:
+    <<: *api-env
+    build:
+      context: ../backend/main_api
+      dockerfile: Dockerfile
+    image: suite-gymia-api:latest
+    command: ["python", "-c", "import app; print('Esquema al día.')"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks: [interna]
+
+  api:
+    <<: *api-env
+    image: suite-gymia-api:latest
+    command: ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "3", "--threads", "2", "--timeout", "60", "app:app"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - uploads:/app/uploads
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if b'healthy' in urllib.request.urlopen('http://127.0.0.1:5000/api/health').read() else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    mem_limit: 768m
+    cpus: 1.0
+    # Sin puertos publicados: solo la alcanza el nginx de la Suite, que es quien fija X-Real-IP
+    # (el límite de intentos de login confía en ese valor).
+    networks: [interna]
+
+  web:
+    image: nginx:1.27-alpine
+    container_name: suite-gymia-web
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      # Subred de la red del Caddy compartido: la calcula deploy.sh.
+      EDGE_SUBNET: ${EDGE_SUBNET:?lo calcula deploy.sh}
+    volumes:
+      - ./web/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # El frontend no tiene build: se sirve tal cual del repo (cada git pull se ve al instante).
+      - ../docker/html:/usr/share/nginx/html:ro
+    mem_limit: 128m
+    cpus: 0.5
+    networks:
+      interna: {}
+      edge: {}
+    # Solo en localhost, para verificar desde el propio servidor.
+    ports:
+      - "127.0.0.1:${WEB_BIND_PORT:-8690}:80"
+
+networks:
+  interna: {}
+  # Red del Caddy compartido (suite-turnos). Debe existir ya.
+  edge:
+    external: true
+    name: ${EDGE_NETWORK:-suite-turnos_edge}
+
+volumes:
+  postgres_data:
+  uploads:

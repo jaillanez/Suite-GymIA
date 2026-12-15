@@ -1,0 +1,76 @@
+# nginx de la Suite GymIA en el servidor (contenedor web). El TLS y el dominio los resuelve el
+# Caddy compartido; acá se sirve docker/html y se pasa /api y /uploads a la API interna.
+# Mismas rutas que docker/nginx/nginx.conf: si cambiás una, cambiá la otra (y dev_server.py).
+# Plantilla: la imagen oficial reemplaza ${EDGE_SUBNET} al arrancar.
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    server_tokens off;
+    client_max_body_size 10M;
+
+    # IP real del cliente (límite de intentos de login): solo se toma la que informa un proxy de
+    # la red del Caddy compartido; cualquier otro origen ve ignorada su cabecera.
+    set_real_ip_from ${EDGE_SUBNET};
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive off;
+
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_types text/plain text/css application/json application/javascript text/javascript application/manifest+json image/svg+xml;
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://api:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # Un único valor, ya resuelto arriba: la API confía en este nginx.
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 90s;
+    }
+
+    # El service worker de la app instalable no se cachea: así cada versión nueva llega enseguida.
+    location = /sw.js {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+    location /facturacion/ {
+        try_files $uri $uri/ /facturacion.html;
+    }
+
+    location /reservas {
+        try_files $uri $uri/ /reservas.html;
+    }
+
+    # Página pública de cada gimnasio: /<slug>.
+    location ~ ^/([a-zA-Z0-9-]+)$ {
+        try_files $uri $uri/ /reservas.html;
+    }
+
+    location /uploads/ {
+        rewrite ^/uploads/(.*)$ /api/uploads/$1 break;
+        proxy_pass http://api:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location ~ /\. {
+        deny all;
+    }
+}

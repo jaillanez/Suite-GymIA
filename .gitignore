@@ -13,3 +13,6 @@ backend/main_api/uploads/
 # HTTPS en el servidor (generados por scripts/server/enable_https.sh)
 docker/nginx/nginx.https.conf
 docker/certbot/
+
+# Servidor compartido (deploy/generar-claves.sh)
+deploy/.env.server
