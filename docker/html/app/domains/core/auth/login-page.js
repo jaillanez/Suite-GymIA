@@ -1,4 +1,5 @@
 import { setToken } from "../../../core/auth/session.js";
+import { applyBrand } from "../../../core/brand.js";
 import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
 import { escapeHtml } from "../../../core/security/html.js";
 
@@ -227,4 +228,7 @@ function init() {
   }
 }
 
-document.addEventListener("DOMContentLoaded", init);
+document.addEventListener("DOMContentLoaded", () => {
+  applyBrand();
+  init();
+});

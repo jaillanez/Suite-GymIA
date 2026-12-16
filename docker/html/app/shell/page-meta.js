@@ -1,9 +1,10 @@
+import { BRAND } from '../core/brand.js';
 /** @typedef {import('../core/contracts/types.js').AppPageId} AppPageId */
 
 /** @type {Record<AppPageId, {title: string, accent: string}>} */
 export const PAGE_META = {
-  dashboard: { title: 'Dashboard', accent: 'GymIA' },
-  gymia: { title: 'Asistente', accent: 'GymIA' },
+  dashboard: { title: 'Dashboard', accent: BRAND.appName },
+  gymia: { title: 'Asistente', accent: BRAND.assistantName },
   rutinas: { title: 'Rutinas', accent: 'Entrenamiento' },
   progreso: { title: 'Progreso', accent: 'Personal' },
   turnos: { title: 'Turnos', accent: 'Reservas' },

@@ -1,3 +1,4 @@
+import { BRAND } from '../core/brand.js';
 import { APP_EVENTS } from '../core/events/event-types.js';
 
 const MAX_NOTIFICATIONS = 20;
@@ -93,10 +94,10 @@ export function initNotificationsCenter(eventBus) {
 
   eventBus?.on(APP_EVENTS.CHAT_MESSAGE_RECEIVED, ({ error }) => {
     if (error) {
-      pushNotification('GymIA no pudo responder. Intenta nuevamente.');
+      pushNotification(`${BRAND.assistantName} no pudo responder. Intentá de nuevo.`);
       return;
     }
-    pushNotification('GymIA respondió tu consulta.');
+    pushNotification(`${BRAND.assistantName} respondió tu consulta.`);
   });
 
   render();

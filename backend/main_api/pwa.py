@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from brand import BRAND_NAME
+
 _HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 DEFAULT_THEME_COLOR = '#1a5f66'
 ICONS = [
@@ -22,7 +24,7 @@ def short_app_name(name: str, limit: int = 12) -> str:
 
 
 def build_web_manifest(gym_name: str | None, subdomain: str, theme_color: str | None) -> dict:
-    name = ' '.join((gym_name or '').split()) or 'GymIA'
+    name = ' '.join((gym_name or '').split()) or BRAND_NAME
     color = theme_color if theme_color and _HEX_COLOR_RE.match(theme_color) else DEFAULT_THEME_COLOR
     start = f'/{subdomain}'
     return {

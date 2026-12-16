@@ -42,6 +42,27 @@ bash /opt/suite-gymia/deploy/agregar-a-caddy.sh DOMINIO
 Usa el mismo candado que el script de suite-notarial y las mismas verificaciones: si el Caddyfile
 del disco no produce la configuración en ejecución, no toca nada.
 
+## Dominio definitivo: alma.net.ar
+
+Hoy la app está en `gymia.173-212-195-122.sslip.io`, que sigue andando después del cambio. Cuando
+NIC Argentina confirme el registro:
+
+1. En el DNS donde se delegue el dominio, dos registros A hacia `173.212.195.122`: `alma.net.ar`
+   y `www.alma.net.ar`.
+2. Verificar que ya resuelvan (`dig +short alma.net.ar` y `dig +short www.alma.net.ar` devuelven la IP).
+3. En el servidor, como root:
+
+```bash
+bash /opt/suite-gymia/deploy/agregar-a-caddy.sh alma.net.ar && bash /opt/suite-gymia/deploy/agregar-a-caddy.sh www.alma.net.ar
+```
+
+Caddy saca solo los certificados. La app no tiene el dominio escrito en ningún lado (la marca
+está en `docker/html/app/core/brand.js` y `backend/main_api/brand.py`), así que no hace falta
+otro deploy.
+
+Fuera del código, nada que cambiar por ahora: Mercado Pago no está configurado (sus direcciones de
+aviso se cargarían con el dominio nuevo) y no se usan plantillas de WhatsApp de Meta.
+
 ## Actualizar
 
 ```bash

@@ -1,3 +1,4 @@
+import { BRAND } from '../core/brand.js';
 /** @typedef {import('../core/contracts/types.js').AppPageId} AppPageId */
 
 /**
@@ -16,7 +17,7 @@
 export const MENU_ENTRIES = [
   { type: 'section', label: 'Principal', roles: ['cliente', 'admin'] },
   { type: 'item', label: 'Dashboard', page: 'dashboard', icon: '🏠', roles: ['cliente'] },
-  { type: 'item', label: 'GymIA Chat', page: 'gymia', icon: '🤖', badge: 'IA', roles: ['cliente', 'admin'] },
+  { type: 'item', label: BRAND.assistantName, page: 'gymia', icon: '🤖', badge: 'IA', roles: ['cliente', 'admin'] },
 
   { type: 'section', label: 'Entrenamiento', roles: ['cliente'] },
   { type: 'item', label: 'Rutinas', page: 'rutinas', icon: '🏋️', roles: ['cliente'] },

@@ -6,7 +6,7 @@
 }
 
 body {
-    background: linear-gradient(rgba(0,0,0,0.35), rgba(0,0,0,0.35)), url('fondo-gym.jpg');
+    background: linear-gradient(140deg, rgba(26,95,102,0.18), rgba(230,230,230,0.25)), url('assets/fondo1.png');
     background-size: cover;
     background-position: center;
     background-attachment: fixed;
@@ -33,7 +33,7 @@ body {
 
 /* ══════════════════════════════════════
    LOGO PRINCIPAL (dentro del formulario)
-   Archivo: logo-gymia.png
+   Archivo: assets/brand/alma-isologo-vertical.svg
    ══════════════════════════════════════ */
 .logo-section {
     margin-bottom: 28px;
@@ -50,7 +50,7 @@ body {
 
 /* ══════════════════════════════════════
    PLACA INFERIOR DERECHA
-   Archivo: logo-placa.png
+   Archivo: assets/brand/alma-placa.svg
    ══════════════════════════════════════ */
 .placa-logo {
     position: fixed;

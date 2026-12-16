@@ -30,7 +30,7 @@ invoices_db = [
     {
         'id': 'FAC-2026-001',
         'date': '2026-03-24',
-        'description': 'Plan Anual GymIA',
+        'description': f"Plan Anual {os.getenv('BRAND_NAME', 'Alma')}",
         'amount': 12000,
         'status': 'paid',
         'payment_method': 'mercadopago',

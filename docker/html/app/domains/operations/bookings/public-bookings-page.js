@@ -1,4 +1,5 @@
 import { apiCall, apiPublicCall } from "../../../infrastructure/http/api-client.js";
+import { BRAND, applyBrand } from "../../../core/brand.js";
 import { clearSession, getToken } from "../../../core/auth/session.js";
 import { cancelBookingQuestion } from "../../../core/bookings/cancel-question.js";
 import { setupInstallableApp } from "../../../infrastructure/pwa/installable-app.js";
@@ -866,9 +867,9 @@ async function renderChatFeature() {
   supportRenderedMessageIds = new Set();
 
   renderFeaturePanel(`
-    <h3>GymIA Chat</h3>
+    <h3>Chat con ${escapeHtml(BRAND.assistantName)}</h3>
     <div id="chat-messages" style="background:var(--bg2); border-radius:12px; padding:20px; min-height:260px; display:flex; flex-direction:column; gap:12px; border:1px solid var(--border);">
-      <div class="chat-bubble">👋 ¡Hola! Soy GymIA, tu asistente de entrenamiento. ¿En qué puedo ayudarte hoy?</div>
+      <div class="chat-bubble">👋 ¡Hola! Soy ${escapeHtml(BRAND.assistantName)}, tu asistente. ¿En qué puedo ayudarte hoy?</div>
     </div>
     <div class="chat-quick-actions">
       <button class="chat-chip" data-chat-quick="Ayuda">Ayuda</button>
@@ -879,7 +880,7 @@ async function renderChatFeature() {
       <button class="chat-chip" data-chat-quick="¿Cómo ganar masa muscular sin lesionarme?">Ganar masa muscular</button>
     </div>
     <form id="reservation-chat-form" class="chat-input-row" style="margin-top:16px;">
-      <input class="chat-input" id="gymia-input" type="text" placeholder="Preguntale a GymIA..." required>
+      <input class="chat-input" id="gymia-input" type="text" placeholder="Preguntale a ${escapeHtml(BRAND.assistantName)}..." required>
       <button class="chat-send" type="submit">↗</button>
     </form>
     <div id="reservation-chat-message" class="feature-message"></div>
@@ -1197,4 +1198,7 @@ function init() {
   restorePendingBooking();
 }
 
-document.addEventListener("DOMContentLoaded", init);
+document.addEventListener("DOMContentLoaded", () => {
+  applyBrand();
+  init();
+});

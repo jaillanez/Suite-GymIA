@@ -1,6 +1,6 @@
 // Service worker de la app instalable. Siempre pide la red primero (nunca muestra una versión vieja
 // si hay conexión) y guarda una copia para abrir la app sin señal. La API no se guarda nunca.
-const CACHE = "gymia-app-v1";
+const CACHE = "gymia-app-v2";
 const OFFLINE_PAGE = "/offline.html";
 
 self.addEventListener("install", (event) => {

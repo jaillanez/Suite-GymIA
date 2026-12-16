@@ -32,6 +32,7 @@ from auth_rules import (
     session_lifetime,
     should_renew,
 )
+from brand import ASSISTANT_NAME, BRAND_NAME
 from pwa import build_web_manifest
 from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
@@ -2804,7 +2805,7 @@ def get_plans():
                 'features': [
                     'Acceso al gimnasio',
                     'Clases grupales básicas',
-                    'App GymIA básica'
+                    f'App {BRAND_NAME} básica'
                 ]
             },
             {
@@ -2815,7 +2816,7 @@ def get_plans():
                 'features': [
                     'Acceso al gimnasio',
                     'Todas las clases grupales',
-                    'App GymIA completa',
+                    f'App {BRAND_NAME} completa',
                     '5% descuento'
                 ]
             },
@@ -2827,7 +2828,7 @@ def get_plans():
                 'features': [
                     'Acceso ilimitado',
                     'Todas las clases grupales',
-                    'GymIA con IA avanzada',
+                    f'Asistente {ASSISTANT_NAME} con IA',
                     'Seguimiento de progreso',
                     'Soporte 24/7',
                     '15% descuento'
@@ -2865,7 +2866,7 @@ def create_preference():
         
         preference_data = {
             'items': [{
-                'title': f'GymIA - {plan["name"]}',
+                'title': f'{BRAND_NAME} - {plan["name"]}',
                 'quantity': 1,
                 'currency_id': 'ARS',
                 'unit_price': float(plan['price'])
@@ -2921,7 +2922,7 @@ def webhook_mercadopago():
                             user_id=int(user_id),
                             invoice_number=f'FAC-{datetime.now().year}-{payment_id[:6]}',
                             date=datetime.now().date(),
-                            description='Membresía GymIA',
+                            description=f'Membresía {BRAND_NAME}',
                             amount=payment.get('transaction_amount'),
                             status='paid',
                             payment_method=payment.get('payment_type_id'),
@@ -4913,7 +4914,7 @@ def gymia_chat():
                 'error': 'missing_api_key'
             }), 503
         
-        prompt = f"""Eres GymIA, un asistente virtual especializado en fitness y entrenamiento. Tu rol es ayudar a los usuarios del gimnasio con:
+        prompt = f"""Eres {ASSISTANT_NAME}, una asistente virtual especializada en entrenamiento, pilates y bienestar. Tu rol es ayudar a los usuarios del gimnasio con:
 - Rutinas de ejercicios
 - Nutrición y dieta
 - Consejos de entrenamiento
@@ -4923,7 +4924,7 @@ def gymia_chat():
 Responde siempre en español, de forma amigable y motivadora. Si no estás seguro de algo, sé honesto.
 
 Usuario: {user_message}
-GymIA:"""
+{ASSISTANT_NAME}:"""
         
         url = f'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}'
         

@@ -1,3 +1,4 @@
+import { BRAND } from "../../../core/brand.js";
 import { APP_EVENTS } from '../../../core/events/event-types.js';
 import { getToken } from '../../../core/auth/session.js';
 
@@ -225,7 +226,7 @@ export function createGymiaChatHandlers({ apiBasePath = '/api', eventBus } = {})
       loadingBubble.textContent = data.response || "No pude generar una respuesta.";
 
       if (data.error === "missing_api_key") {
-        loadingBubble.textContent = "⚠️ GymIA no está configurado. Contacta al administrador.";
+        loadingBubble.textContent = `⚠️ ${BRAND.assistantName} no está configurada. Contactá al administrador.`;
       }
       eventBus?.emit(APP_EVENTS.CHAT_MESSAGE_RECEIVED, { response: loadingBubble.textContent });
     } catch (_error) {

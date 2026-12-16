@@ -14,7 +14,7 @@ class ManifestTests(unittest.TestCase):
 
     def test_defaults(self):
         manifest = build_web_manifest(None, 'x', 'red; }')
-        self.assertEqual((manifest['name'], manifest['theme_color']), ('GymIA', '#1a5f66'))
+        self.assertEqual((manifest['name'], manifest['theme_color']), ('Alma', '#1a5f66'))
 
     def test_short_name(self):
         self.assertEqual(short_app_name('Pilates Virginia Tello'), 'Pilates')
