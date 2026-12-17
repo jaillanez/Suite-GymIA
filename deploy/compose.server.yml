@@ -76,6 +76,22 @@ services:
     # (el límite de intentos de login confía en ese valor).
     networks: [interna]
 
+  # Avisos automáticos: notificaciones de la app (clases por usar) y, si algún gimnasio la activa,
+  # WhatsApp. Una pasada cada 15 minutos; un candado en Postgres evita pasadas dobles.
+  notifier:
+    <<: *api-env
+    image: suite-gymia-api:latest
+    command: ["python", "notify_worker.py", "--loop", "900"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.25
+    networks: [interna]
+
   web:
     image: nginx:1.27-alpine
     container_name: suite-gymia-web

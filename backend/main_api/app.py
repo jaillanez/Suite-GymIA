@@ -3,6 +3,7 @@ import uuid
 import secrets
 import logging
 import json
+import threading
 import requests
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
@@ -35,6 +36,8 @@ from auth_rules import (
 from brand import ASSISTANT_NAME, BRAND_NAME
 import assistant as assistant_rules
 import overview as overview_rules
+import push as push_service
+import recovery as recovery_rules
 from pwa import build_web_manifest
 from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
@@ -447,6 +450,39 @@ class WhatsAppNotification(db.Model):
     sent_at = db.Column(db.DateTime)
 
     __table_args__ = (db.UniqueConstraint('user_id', 'kind', 'reference_date', name='uq_whatsapp_notification'),)
+
+
+class PushSubscription(db.Model):
+    """Un celular o navegador que aceptó recibir notificaciones de la app."""
+    __tablename__ = 'push_subscriptions'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    endpoint = db.Column(db.Text, nullable=False, unique=True)
+    p256dh = db.Column(db.String(200), nullable=False)
+    auth = db.Column(db.String(100), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    last_sent_at = db.Column(db.DateTime)
+
+
+class PushNotice(db.Model):
+    """Aviso ya dado a un alumno (clave única: el mismo lugar o vencimiento no se avisa dos veces)."""
+    __tablename__ = 'push_notices'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    kind = db.Column(db.String(30), nullable=False)
+    ref = db.Column(db.String(60), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+
+    __table_args__ = (db.UniqueConstraint('user_id', 'kind', 'ref', name='uq_push_notice'),)
+
+
+class PushKeys(db.Model):
+    """Claves VAPID del servidor, creadas una sola vez (si no vienen por variables de entorno)."""
+    __tablename__ = 'push_keys'
+    id = db.Column(db.Integer, primary_key=True)
+    public_key = db.Column(db.String(200), nullable=False)
+    private_key = db.Column(db.String(200), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class CashClosure(db.Model):
@@ -1080,6 +1116,12 @@ def release_session_bookings(session):
         refunded = False
         if member and booking.status == 'confirmed':
             refunded = refund_user_class_credit(member, session.starts_at.date(), booking.credit_source)
+        if member and booking.status == 'confirmed' and session.starts_at <= local_now() + timedelta(days=7):
+            gym_settings = db.session.get(GymSettings, session.gym_settings_id)
+            branch = db.session.get(Branch, session.branch_id) if session.branch_id else None
+            queue_push([member.id], recovery_rules.suspended_message(
+                session.class_type, session.starts_at, local_now().date(), refunded, branch.name if branch else None),
+                url=gym_app_url(gym_settings, 'ver=turnos'), tag=f'session-{session.id}')
         affected.append({
             'member_id': member.id if member else None,
             'name': f"{member.name} {member.last_name or ''}".strip() if member else booking.client_name,
@@ -1272,8 +1314,241 @@ def promote_next_waitlist_for_session(session_id):
         remaining = ClassBooking.query.filter_by(session_id=session_id, status='waitlist').order_by(ClassBooking.waitlist_position.asc()).all()
         for index, wait_item in enumerate(remaining, start=1):
             wait_item.waitlist_position = index
-        return {'type': kind, 'id': booking.id}
+        return {'type': kind, 'id': booking.id, 'user_id': user.id}
     return None
+
+
+# --- Notificaciones de la app (Web Push) y recuperar clases ---
+# Lo que se avisa durante un pedido se junta en g.push_queue y sale después de responder, en otro hilo:
+# así una notificación lenta o caída nunca frena ni rompe una reserva o una cancelación.
+
+VAPID_SUBJECT = os.getenv('VAPID_SUBJECT', 'https://alma.net.ar')
+_vapid_keys = None
+
+
+def get_vapid_keys():
+    """(pública, privada). Del entorno, o creadas una sola vez y guardadas en la base."""
+    global _vapid_keys
+    if _vapid_keys:
+        return _vapid_keys
+    public, private = os.getenv('VAPID_PUBLIC_KEY'), os.getenv('VAPID_PRIVATE_KEY')
+    if not (public and private):
+        row = db.session.get(PushKeys, 1)
+        if not row:
+            public, private = push_service.generate_vapid_keys()
+            try:
+                db.session.add(PushKeys(id=1, public_key=public, private_key=private))
+                db.session.commit()
+            except IntegrityError:  # Otro proceso las creó al mismo tiempo: valen las suyas.
+                db.session.rollback()
+            row = db.session.get(PushKeys, 1)
+        public, private = row.public_key, row.private_key
+    _vapid_keys = (public, private)
+    return _vapid_keys
+
+
+def gym_app_url(gym_settings, query=''):
+    base = f'/{gym_settings.gym_subdomain}' if gym_settings and gym_settings.gym_subdomain else '/'
+    return f'{base}?{query}' if query else base
+
+
+def queue_push(user_ids, message, url=None, tag=None):
+    """Deja una notificación para mandar cuando termine el pedido (solo si terminó bien)."""
+    user_ids = {uid for uid in user_ids if uid}
+    if not user_ids:
+        return
+    if not hasattr(g, 'push_queue'):
+        g.push_queue = []
+    g.push_queue.append({'user_ids': user_ids, 'payload': push_service.build_payload(message, url, tag)})
+
+
+def _push_jobs(queue):
+    user_ids = {uid for item in queue for uid in item['user_ids']}
+    subscriptions = PushSubscription.query.filter(PushSubscription.user_id.in_(user_ids)).all() if user_ids else []
+    return [({'id': sub.id, 'endpoint': sub.endpoint, 'p256dh': sub.p256dh, 'auth': sub.auth}, item['payload'])
+            for item in queue for sub in subscriptions if sub.user_id in item['user_ids']]
+
+
+def _deliver_push(jobs, private_key):
+    """Manda y limpia: borra las suscripciones que el celular ya no tiene (desinstaló o quitó el permiso)."""
+    gone, delivered = set(), set()
+    for subscription, payload in jobs:
+        status = push_service.send(subscription, payload, private_key, VAPID_SUBJECT)
+        if status in push_service.GONE_STATUSES:
+            gone.add(subscription['id'])
+        elif 200 <= status < 300:
+            delivered.add(subscription['id'])
+    if not gone and not delivered:
+        return len(delivered)
+    with app.app_context():
+        try:
+            if gone:
+                PushSubscription.query.filter(PushSubscription.id.in_(gone)).delete(synchronize_session=False)
+            if delivered:
+                PushSubscription.query.filter(PushSubscription.id.in_(delivered)).update(
+                    {'last_sent_at': datetime.utcnow()}, synchronize_session=False)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.exception('No se pudo actualizar las suscripciones de push')
+        finally:
+            db.session.remove()
+    return len(delivered)
+
+
+def send_push_now(user_ids, message, url=None, tag=None):
+    """Envío inmediato, para procesos sin pedido (el worker). Devuelve cuántos celulares la recibieron."""
+    jobs = _push_jobs([{'user_ids': set(user_ids), 'payload': push_service.build_payload(message, url, tag)}])
+    return _deliver_push(jobs, get_vapid_keys()[1]) if jobs else 0
+
+
+@app.after_request
+def flush_push_queue(response):
+    queue = getattr(g, 'push_queue', None)
+    if not queue:
+        return response
+    g.push_queue = []
+    if response.status_code >= 400:
+        return response
+    try:
+        jobs = _push_jobs(queue)
+        if jobs:
+            threading.Thread(target=_deliver_push, args=(jobs, get_vapid_keys()[1]), daemon=True).start()
+    except Exception:
+        logger.exception('No se pudieron preparar las notificaciones')
+    return response
+
+
+def claim_notice(user_id, kind, ref):
+    """True si es la primera vez que se le da este aviso a esta persona (queda registrado)."""
+    try:
+        with db.session.begin_nested():
+            db.session.add(PushNotice(user_id=user_id, kind=kind, ref=str(ref)[:60]))
+        return True
+    except IntegrityError:
+        return False
+
+
+def spot_candidates(session, gym_settings, require_push=False, limit=recovery_rules.OFFER_LIMIT, today=None):
+    """A quién conviene ofrecerle un lugar de esta clase: puede reservarla y no está anotado.
+
+    Con require_push (aviso automático) solo cuenta quien tiene la app con avisos y respeta el tope diario.
+    """
+    now = local_now()
+    today = today or now.date()
+    class_date = session.starts_at.date()
+    query = User.query.filter(
+        User.gym_settings_id == gym_settings.id, User.role == 'cliente', User.plan_status == 'active',
+        db.or_(User.app_access_enabled.is_(True), User.app_access_enabled.is_(None)),
+        db.or_(User.plan_end_date.is_(None), User.plan_end_date >= class_date))
+    if require_push:
+        query = query.filter(User.id.in_(db.session.query(PushSubscription.user_id)))
+    if session.branch_id and not gym_settings.members_can_use_all_branches:
+        query = query.filter(User.branch_id == session.branch_id)
+    members = query.all()
+    if not members:
+        return []
+
+    taken = {row[0] for row in db.session.query(ClassBooking.user_id).filter_by(session_id=session.id)}
+    taken_emails = {row[0] for row in db.session.query(PublicClassBooking.client_email).filter_by(session_id=session.id)}
+    skip, offered_today = set(), {}
+    if require_push:
+        recent = PushNotice.query.filter(PushNotice.kind == 'spot',
+                                         PushNotice.created_at >= datetime.utcnow() - timedelta(hours=24)).all()
+        for notice in recent:
+            offered_today[notice.user_id] = offered_today.get(notice.user_id, 0) + 1
+            if notice.ref == str(session.id):
+                skip.add(notice.user_id)
+
+    # Quién suele venir a este mismo horario (mismo día de la semana, hora y sucursal) en las últimas semanas.
+    past = ClassSession.query.with_entities(ClassSession.id, ClassSession.starts_at).filter(
+        ClassSession.gym_settings_id == gym_settings.id, ClassSession.branch_id == session.branch_id,
+        ClassSession.starts_at >= session.starts_at - timedelta(weeks=recovery_rules.USUAL_WEEKS),
+        ClassSession.starts_at < now).all()
+    slot_ids = [row.id for row in past if recovery_rules.same_slot(row.starts_at, session.starts_at)]
+    usual = {}
+    if slot_ids:
+        for (user_id,) in db.session.query(ClassBooking.user_id).filter(
+                ClassBooking.session_id.in_(slot_ids), ClassBooking.status == 'confirmed'):
+            usual[user_id] = usual.get(user_id, 0) + 1
+        by_email = {m.email: m.id for m in members if m.email}
+        for (email,) in db.session.query(PublicClassBooking.client_email).filter(
+                PublicClassBooking.session_id.in_(slot_ids), PublicClassBooking.status == 'confirmed'):
+            if email in by_email:
+                usual[by_email[email]] = usual.get(by_email[email], 0) + 1
+
+    candidates = []
+    for member in members:
+        if member.id in taken or (member.email and member.email in taken_emails) or member.id in skip:
+            continue
+        if offered_today.get(member.id, 0) >= recovery_rules.DAILY_OFFER_CAP:
+            continue
+        if get_branch_error(member, session) or get_booking_error(member, class_date):
+            continue
+        unlimited = user_has_unlimited_classes(member, class_date)
+        until = member.class_credits_until or member.plan_end_date
+        candidates.append({
+            'user_id': member.id,
+            'member': member,
+            'usual': usual.get(member.id, 0),
+            'classes_left': None if unlimited else int(member.class_credits or 0),
+            'days_left': (until - today).days if until else 0,
+        })
+    return recovery_rules.rank_spot_candidates(candidates, limit)
+
+
+def notify_spot_freed(session, promoted, freed_by=None):
+    """Se liberó un lugar: avisa a quien entró de la lista de espera, o se lo ofrece a quien le sirve
+    (nunca a quien lo acaba de dejar)."""
+    if not session or not session.gym_settings_id:
+        return
+    try:
+        with db.session.begin_nested():
+            gym_settings = db.session.get(GymSettings, session.gym_settings_id)
+            today = local_now().date()
+            branch = db.session.get(Branch, session.branch_id) if session.branch_id else None
+            branch_name = branch.name if branch else None
+            if promoted:
+                queue_push([promoted.get('user_id')],
+                           recovery_rules.promoted_message(session.class_type, session.starts_at, today, branch_name),
+                           url=gym_app_url(gym_settings, 'ver=turnos'), tag=f'session-{session.id}')
+                return
+            if (not recovery_rules.should_offer_spot(session.starts_at, local_now())
+                    or session.is_active is False or confirmed_bookings_count(session.id) >= session.capacity):
+                return
+            chosen = [c['user_id'] for c in spot_candidates(session, gym_settings, require_push=True, today=today)
+                      if c['user_id'] != freed_by and claim_notice(c['user_id'], 'spot', session.id)]
+            queue_push(chosen, recovery_rules.spot_offer_message(session.class_type, session.starts_at, today, branch_name),
+                       url=gym_app_url(gym_settings, f'clase={session.id}'), tag=f'spot-{session.id}')
+    except Exception:  # El aviso es un extra: nunca debe impedir la cancelación.
+        logger.exception('No se pudo avisar el lugar libre de la clase %s', session.id)
+
+
+def send_use_classes_reminders(now=None):
+    """Avisa a quien tiene clases sin reservar y el abono por vencer (una vez a la semana del fin y otra a 2 días)."""
+    now = now or local_now()
+    today = now.date()
+    sent = 0
+    members = User.query.filter(
+        User.role == 'cliente', User.plan_status == 'active', User.class_credits > 0,
+        User.class_credits_until >= today,
+        User.class_credits_until <= today + timedelta(days=recovery_rules.USE_CLASSES_DAYS),
+        User.id.in_(db.session.query(PushSubscription.user_id))).all()
+    for member in members:
+        normalize_user_class_credits(member)
+        info = recovery_rules.classes_to_use(member.class_credits, user_has_unlimited_classes(member, today),
+                                             member.class_credits_until, today)
+        if not info or not info['urgent']:
+            continue
+        stage = 'last' if info['days_left'] <= 2 else 'week'
+        if not claim_notice(member.id, 'use_classes', f"{info['until']}:{stage}"):
+            continue
+        db.session.commit()
+        gym_settings = get_gym_settings_for_user(member)
+        sent += send_push_now([member.id], recovery_rules.use_classes_message(
+            info['classes'], member.class_credits_until, today), url=gym_app_url(gym_settings), tag='use-classes')
+    db.session.commit()
+    return sent
 
 
 def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
@@ -1600,12 +1875,56 @@ def get_current_user():
         'class_credits_from': user.class_credits_from.isoformat() if user.class_credits_from else None,
         'class_credits_until': user.class_credits_until.isoformat() if user.class_credits_until else None,
         'classes_unlimited': user_has_unlimited_classes(user),
+        'classes_to_use': recovery_rules.classes_to_use(
+            current_credits, user_has_unlimited_classes(user), user.class_credits_until, local_now().date()),
         'current_weight': user.current_weight,
         'target_weight': user.target_weight,
         'height': user.height,
         'branch_id': user.branch_id,
         'role': user.role or 'cliente'
     })
+
+
+@app.route('/api/push/key', methods=['GET'])
+def push_public_key():
+    """Clave pública para que el navegador se suscriba a las notificaciones."""
+    return jsonify({'enabled': True, 'public_key': get_vapid_keys()[0]})
+
+
+@app.route('/api/push/subscriptions', methods=['POST'])
+@jwt_required()
+def save_push_subscription():
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    data = request.get_json(silent=True) or {}
+    endpoint = str(data.get('endpoint') or '').strip()
+    keys = data.get('keys') if isinstance(data.get('keys'), dict) else {}
+    p256dh, auth = str(keys.get('p256dh') or '').strip(), str(keys.get('auth') or '').strip()
+    if not push_service.is_allowed_endpoint(endpoint) or len(endpoint) > 1000 or not (0 < len(p256dh) <= 200) or not (0 < len(auth) <= 100):
+        return build_error_response('Suscripción inválida', 400, 'validation_error')
+    subscription = PushSubscription.query.filter_by(endpoint=endpoint).first()
+    if subscription:
+        # El mismo celular con otra cuenta: los avisos pasan a quien inició sesión ahora.
+        subscription.user_id, subscription.p256dh, subscription.auth = user.id, p256dh, auth
+    else:
+        db.session.add(PushSubscription(user_id=user.id, endpoint=endpoint, p256dh=p256dh, auth=auth))
+    try:
+        db.session.commit()
+    except IntegrityError:  # Dos pedidos iguales al mismo tiempo: ya quedó guardada.
+        db.session.rollback()
+    return jsonify({'success': True}), 201
+
+
+@app.route('/api/push/subscriptions', methods=['DELETE'])
+@jwt_required()
+def delete_push_subscription():
+    user = get_authenticated_user()
+    endpoint = str((request.get_json(silent=True) or {}).get('endpoint') or '').strip()
+    if user and endpoint:
+        PushSubscription.query.filter_by(endpoint=endpoint, user_id=user.id).delete()
+        db.session.commit()
+    return jsonify({'success': True})
 
 
 @app.route('/api/profile', methods=['PUT'])
@@ -2536,7 +2855,7 @@ def _cancel_own_booking(user, booking, session, action):
         refund_user_class_credit(user, session.starts_at.date(), credit_source)
         refunded = True
     if was_confirmed and session:
-        promote_next_waitlist_for_session(session.id)
+        notify_spot_freed(session, promote_next_waitlist_for_session(session.id), freed_by=user.id)
 
     create_audit_log(
         action,
@@ -2550,6 +2869,57 @@ def _cancel_own_booking(user, booking, session, action):
 
 
 # --- Turnos desde la computadora (gimnasio) ---
+
+@app.route('/api/v1/admin/spot-offers', methods=['GET'])
+@jwt_required()
+def list_spot_offers():
+    """Lugares libres en clases con demanda (hoy y mañana) y a quién conviene ofrecérselos por WhatsApp."""
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    now = local_now()
+    today = now.date()
+    materialize_recurring_class_sessions(gym_settings.id, 84)
+    sessions = ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym_settings.id, ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= now + recovery_rules.OFFER_MIN_LEAD,
+        ClassSession.starts_at < datetime.combine(today + timedelta(days=2), datetime.min.time()),
+    ).order_by(ClassSession.starts_at, ClassSession.id).all()
+
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    offers = []
+    for session in sessions:
+        if not staff_sees_branch(admin_user, gym_settings, session.branch_id) or not session.capacity:
+            continue
+        booked = confirmed_bookings_count(session.id)
+        # Solo clases con demanda (al menos la mitad ocupada): una clase vacía no necesita que se la ofrezca.
+        if booked >= session.capacity or booked * 2 < session.capacity:
+            continue
+        branch_name = branch_names.get(session.branch_id)
+        offers.append({
+            'session_id': session.id,
+            'class_type': session.class_type,
+            'starts_at': session.starts_at.isoformat(),
+            'branch_name': branch_name,
+            'free': session.capacity - booked,
+            'capacity': session.capacity,
+            'candidates': [{
+                'member_id': c['user_id'],
+                'name': f"{c['member'].name} {c['member'].last_name or ''}".strip(),
+                'usual': c['usual'],
+                'classes_left': c['classes_left'],
+                'whatsapp': whatsapp_number(c['member'].phone),
+                'message': recovery_rules.whatsapp_offer_text(
+                    c['member'].name, session.class_type, session.starts_at, today, gym_settings.gym_name or BRAND_NAME,
+                    branch_name),
+            } for c in spot_candidates(session, gym_settings, limit=3, today=today)],
+        })
+        if len(offers) >= 8:
+            break
+    db.session.rollback()  # Solo lectura: no guardar lo que la consulta haya normalizado al pasar.
+    return jsonify({'success': True, 'offers': offers})
+
 
 @app.route('/api/v1/admin/class-sessions', methods=['GET'])
 @jwt_required()
@@ -2725,6 +3095,8 @@ def cancel_member_booking(session_id, kind, booking_id):
     if was_confirmed and refund == 'true' and member:
         refunded = refund_user_class_credit(member, session.starts_at.date(), credit_source)
     promoted = promote_next_waitlist_for_session(session_id) if was_confirmed else None
+    if was_confirmed:
+        notify_spot_freed(session, promoted, freed_by=member.id if member else None)
     create_audit_log('class_booking_cancelled_by_gym', 'class_booking', entity_id=booking_id, actor_user_id=admin_user.id,
                      detail=f'session_id={session_id};user_id={member.id if member else None};'
                             f'refund_requested={refund};credit_refunded={refunded}')

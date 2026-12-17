@@ -122,6 +122,14 @@
         .next-card:hover { border-color: var(--primary); }
         .next-card strong { font-size: 15px; }
         .next-card .when { font-size: 13px; color: var(--text-muted); }
+        #member-nudges { display: grid; gap: 10px; margin-bottom: 18px; }
+        #member-nudges:empty { display: none; }
+        .nudge { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border); background: #fff; }
+        .nudge.warn { background: #fff7ea; border-color: #f3c77a; }
+        .nudge p { margin: 0; font-size: 14px; line-height: 1.45; flex: 1 1 220px; }
+        .nudge p strong { display: block; font-size: 15px; }
+        .nudge button { padding: 9px 14px; border-radius: 10px; border: none; background: var(--primary); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+        .nudge button.link { background: none; color: var(--text-muted); font-weight: 600; padding: 6px; }
         .spots.full { color: #2f3b3c; font-weight: 600; }
         .seat-bar { display: flex; gap: 3px; max-width: 220px; margin: 6px 0 4px; }
         .seat-bar span { flex: 1; height: 5px; border-radius: 3px; }
@@ -246,6 +254,7 @@
             </aside>
             <section>
                 <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
+                <div id="member-nudges"></div>
                 <div id="next-classes"></div>
                 <div id="classes-filters" class="classes-filters">
                     <div class="filter-control">

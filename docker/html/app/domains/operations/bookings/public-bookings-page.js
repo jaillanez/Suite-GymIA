@@ -3,6 +3,7 @@ import { BRAND, applyBrand } from "../../../core/brand.js";
 import { clearSession, getToken } from "../../../core/auth/session.js";
 import { cancelBookingQuestion } from "../../../core/bookings/cancel-question.js";
 import { setupInstallableApp } from "../../../infrastructure/pwa/installable-app.js";
+import { disablePushForAccount, enablePush, pushEnabled, pushSupport } from "../../../infrastructure/pwa/push-notifications.js";
 import { renewSessionIfNeeded } from "../../../infrastructure/http/session-renewal.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
@@ -515,9 +516,11 @@ async function updateSessionPanel() {
       panel.innerHTML = "";
     }
     setQuickMenuActive("");
+    renderMemberNudges(null);
     return;
   }
 
+  renderMemberNudges(user);
   const initials = user.avatar_initials || (user.name || "U").slice(0, 2).toUpperCase();
   avatar.textContent = initials;
   name.textContent = user.name || user.email || "Usuario";
@@ -540,11 +543,84 @@ async function updateSessionPanel() {
   contentLayout?.classList.remove("guest-mode");
 }
 
+const PUSH_DISMISS_KEY = "gymia_push_card_dismissed";
+
+/** Avisos arriba de las clases: clases por usar antes de que venzan y activar las notificaciones. */
+async function renderMemberNudges(user) {
+  const box = document.getElementById("member-nudges");
+  if (!box) return;
+  if (!user || user.role !== "cliente") {
+    box.innerHTML = "";
+    return;
+  }
+  const parts = [];
+  const toUse = user.classes_to_use;
+  if (toUse?.urgent) {
+    const until = toUse.until.split("-").reverse().slice(0, 2).join("/");
+    const deadline = toUse.days_left === 0 ? "hoy" : toUse.days_left === 1 ? "mañana" : `el ${until}`;
+    parts.push(`
+      <div class="nudge warn">
+        <p><strong>Te ${toUse.classes === 1 ? "queda 1 clase" : `quedan ${Number(toUse.classes)} clases`} por usar</strong>
+        Tu abono vence ${escapeHtml(deadline)}: reservalas antes así no las perdés.</p>
+      </div>`);
+  }
+
+  const support = pushSupport();
+  const dismissed = localStorage.getItem(PUSH_DISMISS_KEY) === "1";
+  if (!dismissed && support !== "unsupported" && support !== "denied" && !(await pushEnabled().catch(() => false))) {
+    parts.push(support === "ios-install"
+      ? `<div class="nudge">
+          <p><strong>🔔 Recibí avisos de lugares libres</strong>
+          En iPhone, primero agregá esta página a tu inicio: tocá Compartir y «Agregar a inicio». Después abrila desde ahí y activá los avisos.</p>
+          <button type="button" class="link" data-nudge="dismiss">Ahora no</button>
+        </div>`
+      : `<div class="nudge">
+          <p><strong>🔔 Activá los avisos</strong>
+          Te avisamos al celular si se libera un lugar, si entrás desde la lista de espera o si te quedan clases por usar.</p>
+          <button type="button" data-nudge="enable">Activar</button>
+          <button type="button" class="link" data-nudge="dismiss">Ahora no</button>
+        </div>`);
+  }
+  box.innerHTML = parts.join("");
+  box.querySelector('[data-nudge="enable"]')?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Activando...";
+    const ok = await enablePush().catch(() => false);
+    const card = button.closest(".nudge");
+    card.innerHTML = ok
+      ? "<p><strong>✓ Avisos activados</strong>Te vamos a avisar cuando se libere un lugar.</p>"
+      : "<p><strong>No se pudieron activar</strong>Revisá que el navegador tenga permitido mostrar notificaciones para esta página.</p>";
+  });
+  box.querySelector('[data-nudge="dismiss"]')?.addEventListener("click", (event) => {
+    localStorage.setItem(PUSH_DISMISS_KEY, "1");
+    event.currentTarget.closest(".nudge")?.remove();
+  });
+}
+
+/** Al tocar una notificación: ?clase=<id> abre esa clase para reservar, ?ver=turnos abre «Mis turnos». */
+function openLinkedClass() {
+  const params = new URLSearchParams(window.location.search);
+  const sessionId = Number(params.get("clase"));
+  if (!sessionId) return;
+  params.delete("clase");
+  const rest = params.toString();
+  window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
+  for (const dayData of classesData?.classes || []) {
+    const classItem = (dayData?.classes || []).find((item) => Number(item.session_id) === sessionId);
+    if (classItem) {
+      openModal(classItem.type, dayData.date, classItem.time, classItem.instructor, Number(classItem.available) || 0, sessionId);
+      return;
+    }
+  }
+}
+
 function logoutFromReservations() {
   stopSupportPolling();
   teardownChatEnterListeners();
   activeSupportConversationId = null;
   supportRenderedMessageIds = new Set();
+  disablePushForAccount(getToken());
   clearSession();
   currentUser = null;
   const panel = document.getElementById("reservation-feature-panel");
@@ -625,7 +701,7 @@ function toggleReservationView(view) {
   if (classesFilters) {
     classesFilters.style.display = showClasses ? "grid" : "none";
   }
-  ["gym-info", "next-classes"].forEach((id) => {
+  ["gym-info", "next-classes", "member-nudges"].forEach((id) => {
     const element = document.getElementById(id);
     if (element) element.style.display = showClasses ? "block" : "none";
   });
@@ -1224,6 +1300,14 @@ function bindReservationActions() {
 
 async function initSessionAwareUi() {
   await updateSessionPanel();
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("ver") === "turnos" && currentUser) {
+    params.delete("ver");
+    const rest = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
+    openReservationFeature("turnos");
+    return;
+  }
   openReservationFeature("clases");
 }
 
@@ -1295,6 +1379,7 @@ async function loadGymData() {
     populateClassTypeOptions();
     populateBranchOptions();
     renderClasses();
+    openLinkedClass();
   } catch (_error) {
     document.getElementById("classes-container").innerHTML =
       "<p style='text-align:center; color:red; padding:40px;'>Error al cargar datos del gimnasio</p>";

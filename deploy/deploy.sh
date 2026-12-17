@@ -37,8 +37,9 @@ echo "== 3/5  esquema de la base =="
 $COMPOSE up -d postgres
 $COMPOSE run --rm migrate
 
-echo "== 4/5  levantar api y web =="
+echo "== 4/5  levantar api, avisos y web =="
 $COMPOSE up -d --no-deps --wait api
+$COMPOSE up -d --no-deps notifier
 # Se recrea para que tome cambios de la plantilla de nginx.
 $COMPOSE up -d --no-deps --force-recreate web
 

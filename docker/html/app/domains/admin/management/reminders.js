@@ -40,7 +40,9 @@ export function createRemindersHandlers({ apiCall }) {
   async function loadAdminReminders() {
     if (!root()) return;
     root().innerHTML = '<div class="loading">Cargando avisos...</div>';
-    const [first, settings] = await Promise.all([apiCall("/v1/admin/class-sessions"), apiCall("/gym/settings")]);
+    const [first, settings, spots] = await Promise.all([
+      apiCall("/v1/admin/class-sessions"), apiCall("/gym/settings"), apiCall("/v1/admin/spot-offers"),
+    ]);
     if (!first?.sessions) {
       root().innerHTML = `<p style="color:var(--danger);">${escapeHtml(first?.error || "No se pudieron cargar las clases.")}</p>`;
       return;
@@ -52,10 +54,10 @@ export function createRemindersHandlers({ apiCall }) {
       { label: "Hoy", when: "hoy", date: first.date, sessions: first.sessions.filter((s) => !s.started) },
       { label: "Mañana", when: "mañana", date: tomorrow?.date, sessions: tomorrow?.sessions || [] },
     ];
-    render(days, gym);
+    render(days, gym, spots?.offers || [], first.today);
   }
 
-  function render(days, gym) {
+  function render(days, gym, offers, today) {
     const items = days.flatMap((day) => day.sessions.flatMap((session) => session.bookings.map((booking) => ({ day, session, booking }))));
     const pending = items.filter(({ day, booking }) => !sent[`${day.date}:${booking.kind}:${booking.id}`]).length;
     const sample = items[0];
@@ -82,6 +84,7 @@ export function createRemindersHandlers({ apiCall }) {
           <div style="font-size:12px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">Así le llega a ${escapeHtml(sample.booking.name.split(" ")[0])}</div>
           <div style="max-width:420px; padding:10px 12px; background:#e7f6e7; border-radius:12px 12px 12px 2px; font-size:13px; line-height:1.5;">${escapeHtml(sampleText)}</div>
         </div>` : ""}
+      ${renderOffers(offers, today)}
       ${days.map((day) => `
         <h3 style="font-size:16px; margin:18px 0 8px;">${day.label}</h3>
         ${day.sessions.some((s) => s.bookings.length) ? day.sessions.filter((s) => s.bookings.length).map((session) => `
@@ -108,8 +111,40 @@ export function createRemindersHandlers({ apiCall }) {
     root().querySelectorAll("a[data-key]").forEach((link) => link.addEventListener("click", () => {
       sent[link.dataset.key] = true;
       try { localStorage.setItem(SENT_KEY, JSON.stringify(sent)); } catch (_error) { /* sin almacenamiento: no se recuerda */ }
-      setTimeout(() => render(days, gym), 300);
+      setTimeout(() => render(days, gym, offers, today), 300);
     }));
+  }
+
+  /** Clases con demanda que tienen lugar libre, con las alumnas a las que más les sirve (suelen venir o tienen clases por usar). */
+  function renderOffers(offers, today) {
+    if (!offers.length) return "";
+    const dayName = (iso) => (iso.slice(0, 10) === today ? "Hoy" : "Mañana");
+    return `
+      <h3 style="font-size:16px; margin:18px 0 4px;">Lugares libres para ofrecer</h3>
+      <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+        Clases casi llenas con algún lugar libre. Ofrecéselo por WhatsApp a quien más le sirve: suele venir a ese horario o tiene clases por usar.
+      </p>
+      ${offers.map((offer) => `
+        <section style="border:1px solid #f3c77a; background:#fffaf0; border-radius:12px; padding:10px 14px; margin-bottom:10px;">
+          <div style="font-weight:700;">${dayName(offer.starts_at)} ${escapeHtml(offer.starts_at.slice(11, 16))} · ${escapeHtml(offer.class_type)}${offer.branch_name ? ` · ${escapeHtml(offer.branch_name)}` : ""}
+            <span style="font-weight:600; color:#b26a00; margin-left:6px;">${offer.free === 1 ? "1 lugar libre" : `${Number(offer.free)} lugares libres`}</span></div>
+          ${offer.candidates.length ? offer.candidates.map((candidate) => {
+            const key = `${today}:offer:${offer.session_id}:${candidate.member_id}`;
+            const done = Boolean(sent[key]);
+            const why = [candidate.usual ? `Suele venir a este horario` : "", candidate.classes_left === null ? "Abono libre" : `Le quedan ${Number(candidate.classes_left)}`].filter(Boolean).join(" · ");
+            const action = candidate.whatsapp
+              ? `<a data-key="${escapeHtml(key)}" href="https://wa.me/${encodeURIComponent(candidate.whatsapp)}?text=${encodeURIComponent(candidate.message)}" target="_blank" rel="noopener"
+                   style="padding:7px 12px; border-radius:10px; text-decoration:none; font-size:12px; font-weight:600; ${done ? "border:1px solid var(--border); color:var(--text-muted);" : "border:1px solid #1f9d55; color:#1f9d55;"}">${done ? "✓ Ofrecido" : "Ofrecer"}</a>`
+              : '<span style="font-size:11px; color:var(--text-muted);">Sin celular</span>';
+            return `
+              <div style="display:flex; gap:10px; align-items:center; padding:8px 0; border-top:1px solid #f3dfb5; margin-top:8px;">
+                ${avatar(candidate.name, 32)}
+                <span style="flex:1; min-width:0;"><span style="font-size:14px; font-weight:600;">${escapeHtml(candidate.name)}</span>
+                  <span style="display:block; font-size:12px; color:var(--text-muted);">${escapeHtml(why)}</span></span>
+                ${action}
+              </div>`;
+          }).join("") : '<p style="font-size:13px; color:var(--text-muted); margin-top:6px;">Nadie más puede tomar este lugar ahora (sin clases disponibles o ya anotados).</p>'}
+        </section>`).join("")}`;
   }
 
   return { loadAdminReminders };

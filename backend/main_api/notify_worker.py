@@ -1,4 +1,4 @@
-"""Proceso de avisos automáticos por WhatsApp (vencimiento del abono).
+"""Proceso de avisos automáticos: WhatsApp (vencimiento del abono) y notificaciones de la app (clases por usar).
 
 Uso:
     python notify_worker.py --once          # una pasada y termina (para cron)
@@ -21,7 +21,11 @@ from app import (
     db,
     local_now,
     send_expiry_reminders,
+    send_use_classes_reminders,
 )
+
+# Las notificaciones de la app solo salen en horario razonable.
+PUSH_HOURS = range(10, 20)
 
 LOCK_ID = 7425001  # Identificador del candado de este proceso en Postgres.
 logger = logging.getLogger('gymia.notify_worker')
@@ -47,6 +51,14 @@ def run_once():
                         continue
                     if summary['sent'] or summary['failed'] or summary['skipped']:
                         logger.info('Gimnasio %s: %s', gym.id, summary)
+                if local_now().hour in PUSH_HOURS:
+                    try:
+                        sent = send_use_classes_reminders(local_now())
+                        if sent:
+                            logger.info('Avisos de clases por usar: %s', sent)
+                    except Exception:
+                        db.session.rollback()
+                        logger.exception('Falló el aviso de clases por usar')
             finally:
                 db.session.remove()
                 if is_postgres:
@@ -63,7 +75,7 @@ def main():
         run_once()
         return
     interval = max(args.loop, 60)
-    logger.info('Avisos por WhatsApp: una pasada cada %s segundos', interval)
+    logger.info('Avisos automáticos: una pasada cada %s segundos', interval)
     while True:
         try:
             run_once()
