@@ -95,6 +95,8 @@ The scripts default to `BASE_URL=http://localhost` (port 80), but local nginx li
 - Domains talk to each other through `infrastructure/events/event-bus.js` with event names from `core/events/event-types.js`. Don't import across domains. DTOs are JSDoc typedefs in `core/contracts/types.js`.
 - The product is branded **Alma** (formerly GymIA). The user-visible name lives only in `app/core/brand.js` (frontend; mark static HTML text with `data-brand="<key>"` and call `applyBrand`) and `backend/main_api/brand.py`. Logos are SVGs in `docker/html/assets/brand/`; PNG icons in `assets/icons/` are rendered from them. Internal names stay `gymia` (API routes, localStorage keys, DB, containers): renaming them would log everyone out or break the deploy.
 - Mobile: under 768px the sidebar becomes a drawer opened from «Más» in the bottom bar. The bar's tabs per role live in `MOBILE_TABS` (`shell/menu-definition.js`); the router calls `markActiveTab`. Keep admin layouts free of fixed widths so they don't overflow on a phone.
+- Attendance is `attended` (null = not marked) on both booking tables, set only on started sessions through the `.../attendance` endpoint; the Resumen absence KPI counts only marked bookings. Class reminders («Avisos», `reminders.js`) are manual wa.me links; which ones were sent lives only in the browser's localStorage.
+- Both nginx configs send `Cache-Control: no-cache` for HTML/JS/CSS through a `map $uri $page_cache_control`, so a deploy shows up without clearing the browser cache. Keep it when editing either config.
 - Default brand colors: teal `#1a5f66` and orange `#e68a00`.
 
 ### Stale duplicates

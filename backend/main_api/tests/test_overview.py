@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from overview import member_status, occupancy_by_day, occupancy_by_group, percent
+from overview import absence_percent, member_status, occupancy_by_day, occupancy_by_group, percent
 
 TODAY = date(2026, 12, 17)  # jueves
 
@@ -35,6 +35,13 @@ class OccupancyTests(unittest.TestCase):
         rows = occupancy_by_group(sessions, 'branch')
         self.assertEqual([r['name'] for r in rows], ['Rivadavia', 'Capital', 'Sin sucursal'])
         self.assertEqual(rows[0]['percent'], 75)
+
+
+class AbsenceTests(unittest.TestCase):
+    def test_absence_percent(self):
+        self.assertIsNone(absence_percent([]))
+        self.assertEqual(absence_percent([True, True, False, True]), 25)
+        self.assertEqual(absence_percent([False]), 100)
 
 
 class MemberStatusTests(unittest.TestCase):

@@ -13,6 +13,12 @@ export function createGymSidebarHandlers({ apiCall }) {
         if (settings.logo_url) {
           document.getElementById("sidebar-logo").src = settings.logo_url;
         }
+        // Admin y recepción: link a la página pública de reservas del estudio.
+        const siteLink = document.getElementById("view-site-link");
+        if (siteLink && settings.gym_subdomain) {
+          siteLink.href = `/${encodeURIComponent(settings.gym_subdomain)}`;
+          siteLink.hidden = false;
+        }
       }
       return settings || null;
     } catch (_error) {

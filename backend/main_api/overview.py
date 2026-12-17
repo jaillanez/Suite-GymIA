@@ -58,3 +58,11 @@ def member_status(member: dict[str, Any], today: date) -> str:
     if not member.get('unlimited') and int(member.get('class_credits') or 0) <= 0:
         return 'sin_clases'
     return 'al_dia'
+
+
+def absence_percent(marks: Iterable[bool]) -> int | None:
+    """Porcentaje de faltas entre las asistencias marcadas, o None si no se marcó ninguna."""
+    marks = list(marks)
+    if not marks:
+        return None
+    return round(sum(1 for mark in marks if mark is False) * 100 / len(marks))

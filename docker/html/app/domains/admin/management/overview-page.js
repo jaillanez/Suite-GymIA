@@ -54,6 +54,8 @@ export function createOverviewHandlers({ apiCall, navigate }) {
             detail: `${week.booked} de ${week.capacity} lugares`, page: "admin-bookings" }),
       kpi({ value: data.bookings_today, label: "Reservas hoy",
             detail: `${data.today_sessions.length} ${data.today_sessions.length === 1 ? "clase" : "clases"}`, page: "admin-bookings" }),
+      kpi({ value: data.absences.percent === null ? "—" : `${data.absences.percent}%`, label: "Ausencias",
+            detail: data.absences.marked ? `Última semana · ${data.absences.marked} marcadas` : "Marcá quién vino en Turnos", page: "admin-bookings" }),
       data.income_month === null ? "" : kpi({ value: wholePesos(data.income_month), label: "Cobrado este mes",
             detail: "Cobros e ingresos sin anulados", page: "admin-cash" }),
       kpi({ value: members.active, label: "Alumnos con abono",
@@ -81,6 +83,21 @@ export function createOverviewHandlers({ apiCall, navigate }) {
                 </div>`).join("")}
             </div>` : ""}
         </section>
+
+        ${data.by_class_type.length > 1 ? `
+        <section style="${CARD}">
+          <h3 style="font-size:16px; margin-bottom:12px;">Lo más pedido</h3>
+          <div style="display:grid; gap:12px;">
+            ${data.by_class_type.map((row) => `
+              <div>
+                <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:5px;">
+                  <span style="font-weight:600;">${escapeHtml(row.name)}</span>
+                  <span style="color:var(--text-muted);">${row.percent ?? 0}%</span>
+                </div>
+                ${progressBar(row.booked, row.capacity, "var(--orange)")}
+              </div>`).join("")}
+          </div>
+        </section>` : ""}
 
         <section style="${CARD}">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">

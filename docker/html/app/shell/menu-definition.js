@@ -45,6 +45,7 @@ export const MENU_ENTRIES = [
   { type: 'item', label: `Pedile a ${BRAND.assistantName}`, page: 'admin-assistant', icon: '✨', badge: 'IA', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Alumnos', page: 'admin-users', icon: '👥', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Turnos', page: 'admin-bookings', icon: '📅', roles: ['admin', 'recepcion'] },
+  { type: 'item', label: 'Avisos', page: 'admin-reminders', icon: '🔔', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Caja', page: 'admin-cash', icon: '💵', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Equipo', page: 'admin-staff', icon: '🧑‍💼', roles: ['admin'] },
   { type: 'item', label: 'Abonos', page: 'admin-memberships', icon: '🎟️', roles: ['admin'] },
@@ -67,8 +68,8 @@ export const MOBILE_TABS = {
   recepcion: [
     { page: 'admin-bookings', label: 'Turnos', icon: '📅' },
     { page: 'admin-users', label: 'Alumnos', icon: '👥' },
+    { page: 'admin-reminders', label: 'Avisos', icon: '🔔' },
     { page: 'admin-cash', label: 'Caja', icon: '💵' },
-    { page: 'admin-assistant', label: BRAND.assistantName, icon: '✨' },
   ],
   cliente: [
     { page: 'dashboard', label: 'Inicio', icon: '🏠' },

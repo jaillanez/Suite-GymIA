@@ -70,6 +70,7 @@ function renderClasses() {
 
   container.innerHTML =
     html || "<p style='text-align:center; color:var(--text-muted); padding:40px;'>No hay clases para los filtros seleccionados</p>";
+  renderNextClasses();
 }
 
 /** Aviso de cupo: urgencia cuando quedan pocos lugares. Devuelve [texto, clase css]. */
@@ -110,6 +111,53 @@ function renderClassItem(classItem, dateIso) {
         ${classItem.available <= 0 ? "Lista de espera" : "Reservar"}
       </button>
     </div>`;
+}
+
+/** Las próximas clases (las que todavía no empezaron) arriba de todo, para reservar en un toque. */
+function renderNextClasses() {
+  const box = document.getElementById("next-classes");
+  if (!box) return;
+  const now = new Date();
+  const today = getTodayIsoLocal();
+  const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const upcoming = [];
+  (classesData?.classes || []).forEach((dayData) => {
+    const dateIso = String(dayData?.date || "");
+    (dayData?.classes || []).forEach((classItem) => {
+      if (dateIso < today || (dateIso === today && classItem.time <= hhmm)) return;
+      if (selectedBranchId && classItem.branch_id && String(classItem.branch_id) !== selectedBranchId) return;
+      upcoming.push({ dateIso, classItem });
+    });
+  });
+  upcoming.sort((a, b) => `${a.dateIso} ${a.classItem.time}`.localeCompare(`${b.dateIso} ${b.classItem.time}`));
+  const next = upcoming.slice(0, 4);
+  if (!next.length) {
+    box.innerHTML = "";
+    return;
+  }
+  const tomorrow = (() => { const d = new Date(); d.setDate(d.getDate() + 1); return d.toLocaleDateString("en-CA"); })();
+  const dayLabel = (iso) => {
+    if (iso === today) return "Hoy";
+    if (iso === tomorrow) return "Mañana";
+    const [y, m, d] = iso.split("-").map(Number);
+    const text = new Date(y, m - 1, d).toLocaleDateString("es-AR", { weekday: "long", day: "numeric" });
+    return text[0].toUpperCase() + text.slice(1);
+  };
+  box.innerHTML = `
+    <div class="next-title">Próximas clases</div>
+    <div class="next-grid">${next.map(({ dateIso, classItem }) => {
+      const [label, tone] = spotsLabel(classItem.available, classItem.spots);
+      return `
+        <button type="button" class="next-card"
+          data-type="${escapeHtml(classItem.type)}" data-date="${escapeHtml(dateIso)}" data-time="${escapeHtml(classItem.time)}"
+          data-instructor="${escapeHtml(classItem.instructor)}" data-available="${Number(classItem.available) || 0}"
+          data-session="${classItem.session_id ? Number(classItem.session_id) : ""}">
+          <strong>${escapeHtml(classItem.type)}</strong>
+          <span class="when">${escapeHtml(dayLabel(dateIso))} ${escapeHtml(classItem.time)}${classItem.branch_name ? ` · ${escapeHtml(classItem.branch_name)}` : ""}</span>
+          ${seatBar(classItem.available, classItem.spots)}
+          <span class="spots ${tone}">${escapeHtml(label)}</span>
+        </button>`;
+    }).join("")}</div>`;
 }
 
 function formatMoney(value) {
@@ -577,10 +625,10 @@ function toggleReservationView(view) {
   if (classesFilters) {
     classesFilters.style.display = showClasses ? "grid" : "none";
   }
-  const gymInfo = document.getElementById("gym-info");
-  if (gymInfo) {
-    gymInfo.style.display = showClasses ? "block" : "none";
-  }
+  ["gym-info", "next-classes"].forEach((id) => {
+    const element = document.getElementById(id);
+    if (element) element.style.display = showClasses ? "block" : "none";
+  });
 
   if (showClasses) {
     stopSupportPolling();
@@ -1222,10 +1270,10 @@ async function loadGymData() {
     const settings = await apiPublicCall(`/gym/public/${subdomain}`);
     document.getElementById("gym-name").textContent = settings.gym_name || "Mi Gimnasio";
     document.getElementById("footer-gym-name").textContent = settings.gym_name || "Mi Gimnasio";
-    document.getElementById("gym-contact").textContent = `${settings.address || ""} | ${settings.phone || ""}`.replace(
-      " | ",
-      "",
-    );
+    document.getElementById("gym-contact").textContent = [
+      settings.address && `📍 ${settings.address}`,
+      settings.phone && `📞 ${settings.phone}`,
+    ].filter(Boolean).join("  ·  ");
 
     if (settings.gym_subdomain) {
       setupInstallableApp({
@@ -1254,12 +1302,14 @@ async function loadGymData() {
 }
 
 function bindClassButtons() {
-  document.getElementById("classes-container")?.addEventListener("click", (event) => {
-    const button = event.target instanceof Element ? event.target.closest(".btn-reserve") : null;
+  const open = (event, selector) => {
+    const button = event.target instanceof Element ? event.target.closest(selector) : null;
     if (!button) return;
     const d = button.dataset;
     openModal(d.type, d.date, d.time, d.instructor, Number(d.available), d.session ? Number(d.session) : null);
-  });
+  };
+  document.getElementById("classes-container")?.addEventListener("click", (event) => open(event, ".btn-reserve"));
+  document.getElementById("next-classes")?.addEventListener("click", (event) => open(event, ".next-card"));
 }
 
 function init() {

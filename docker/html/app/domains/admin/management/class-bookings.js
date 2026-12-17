@@ -143,12 +143,21 @@ export function createClassBookingsHandlers({ apiCall }) {
         </div>
         <div style="margin-top:10px;">${seatDots(session.bookings.length, session.capacity)}</div>
         <div data-role="picker"></div>
-        ${renderPeople(session.bookings) || '<p style="font-size:13px; color:var(--text-muted); margin-top:10px;">Sin anotados.</p>'}
+        ${renderPeople(session.bookings, session.started) || '<p style="font-size:13px; color:var(--text-muted); margin-top:10px;">Sin anotados.</p>'}
         ${session.waitlist.length ? `<div style="font-size:12px; font-weight:700; color:var(--orange); margin-top:12px;">Lista de espera</div>${renderPeople(session.waitlist)}` : ""}
       </section>`;
   }
 
-  function renderPeople(list) {
+  function attendanceButtons(booking) {
+    const option = (value, label, color) => {
+      const on = booking.attended === value;
+      return `<button type="button" data-action="attendance" data-value="${value}" data-kind="${booking.kind}" data-id="${booking.id}" aria-pressed="${on}"
+        aria-label="${escapeHtml(booking.name)}: ${label}" style="${BTN_SECONDARY} ${on ? `background:${color}; border-color:${color}; color:#fff; font-weight:700;` : ""}">${label}</button>`;
+    };
+    return option(true, "✓ Vino", "var(--teal)") + option(false, "✗ Faltó", "#c0392b");
+  }
+
+  function renderPeople(list, started = false) {
     return list.map((booking) => {
       const left = !booking.member_id ? "" : booking.unlimited ? "Abono libre" : `Le quedan ${booking.classes_left}`;
       return `
@@ -157,7 +166,10 @@ export function createClassBookingsHandlers({ apiCall }) {
             <span style="font-size:14px; font-weight:600;">${escapeHtml(booking.name)}</span>
             <span style="font-size:12px; color:var(--text-muted); margin-left:8px;">${escapeHtml([booking.phone, left].filter(Boolean).join(" · "))}</span>
           </div>
-          <button type="button" data-action="cancel" data-kind="${booking.kind}" data-id="${booking.id}" aria-label="Anular turno de ${escapeHtml(booking.name)}" style="${BTN_SECONDARY}">Anular</button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${started ? attendanceButtons(booking) : ""}
+            <button type="button" data-action="cancel" data-kind="${booking.kind}" data-id="${booking.id}" aria-label="Anular turno de ${escapeHtml(booking.name)}" style="${BTN_SECONDARY}">Anular</button>
+          </div>
         </div>`;
     }).join("");
   }
@@ -186,12 +198,33 @@ export function createClassBookingsHandlers({ apiCall }) {
       const session = sessions.find((s) => s.id === Number(card.dataset.session));
       card.querySelector('[data-action="open-book"]')?.addEventListener("click", () => openPicker(card, session));
       card.querySelector('[data-action="suspend"]')?.addEventListener("click", (event) => suspend(event.currentTarget, session));
+      card.querySelectorAll('[data-action="attendance"]').forEach((button) => button.addEventListener("click", () => {
+        const booking = session.bookings.find((b) => b.kind === button.dataset.kind && b.id === Number(button.dataset.id));
+        markAttendance(session, booking, button.dataset.value === "true");
+      }));
       card.querySelectorAll('[data-action="cancel"]').forEach((button) => button.addEventListener("click", () => {
         const booking = [...session.bookings, ...session.waitlist]
           .find((b) => b.kind === button.dataset.kind && b.id === Number(button.dataset.id));
         askCancel(session, booking);
       }));
     });
+  }
+
+  /** Marca si vino o faltó; tocar de nuevo la opción marcada la deja sin marcar. */
+  async function markAttendance(session, booking, value) {
+    if (!booking) return;
+    const next = booking.attended === value ? null : value;
+    const response = await apiCall(
+      `/v1/admin/class-sessions/${session.id}/bookings/${booking.kind}/${booking.id}/attendance`,
+      { method: "PUT", body: JSON.stringify({ attended: next }) },
+    );
+    if (!response) return;
+    if (response.error) {
+      showMessage(response.error, false);
+      return;
+    }
+    booking.attended = response.attended;
+    render();
   }
 
   function openPicker(card, session) {

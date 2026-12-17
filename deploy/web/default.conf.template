@@ -2,6 +2,14 @@
 # Caddy compartido; acá se sirve docker/html y se pasa /api y /uploads a la API interna.
 # Mismas rutas que docker/nginx/nginx.conf: si cambiás una, cambiá la otra (y dev_server.py).
 # Plantilla: la imagen oficial reemplaza ${EDGE_SUBNET} al arrancar.
+# Páginas, JavaScript y CSS se revalidan en cada carga (con ETag, sin bajar de nuevo si no
+# cambiaron): así una versión nueva llega enseguida y no quedan módulos viejos mezclados.
+map $uri $page_cache_control {
+    ~*\.(html|js|css|webmanifest)$  "no-cache";
+    ~^[^.]*$                          "no-cache";
+    default                           "";
+}
+
 server {
     listen 80;
     server_name _;
@@ -25,6 +33,7 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Cache-Control $page_cache_control always;
 
     location / {
         try_files $uri $uri/ /index.html;

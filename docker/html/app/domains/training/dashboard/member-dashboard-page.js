@@ -8,6 +8,7 @@ import { createClassBookingsHandlers } from '../../admin/management/class-bookin
 import { createCashHandlers } from '../../admin/management/cash.js';
 import { createAssistantChatHandlers } from '../../admin/management/assistant-chat.js';
 import { createOverviewHandlers } from '../../admin/management/overview-page.js';
+import { createRemindersHandlers } from '../../admin/management/reminders.js';
 import { createStaffHandlers } from '../../admin/management/staff.js';
 import { createMembershipTypesHandlers } from '../../admin/management/membership-types.js';
 import { createTrainingSectionHandlers } from '../member/training-sections.js';
@@ -39,6 +40,7 @@ export function initMemberDashboardPage({ eventBus }) {
     const { loadAdminCash } = createCashHandlers({ apiCall });
     const { loadAdminAssistant } = createAssistantChatHandlers({ apiCall });
     const { loadAdminDashboard } = createOverviewHandlers({ apiCall, navigate: navigateTo });
+    const { loadAdminReminders } = createRemindersHandlers({ apiCall });
     const { loadAdminStaff } = createStaffHandlers({ apiCall });
     const { loadMembershipTypes } = createMembershipTypesHandlers({ apiCall });
 
@@ -88,6 +90,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminBookings,
         loadAdminCash,
         loadAdminAssistant,
+        loadAdminReminders,
         loadAdminStaff,
         loadMembershipTypes,
         loadAdminInvoices,
@@ -115,8 +118,8 @@ export function initMemberDashboardPage({ eventBus }) {
         const params = new URLSearchParams(window.location.search);
         const requestedPage = params.get('page');
         const allowedPagesByRole = {
-            recepcion: new Set(['admin-bookings', 'admin-users', 'admin-cash', 'admin-assistant']),
-            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-assistant', 'admin-staff', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
+            recepcion: new Set(['admin-bookings', 'admin-users', 'admin-cash', 'admin-assistant', 'admin-reminders']),
+            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-assistant', 'admin-reminders', 'admin-staff', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
             cliente: new Set(['dashboard', 'gymia', 'turnos', 'perfil', 'rutinas', 'progreso', 'facturacion', 'acceso']),
         };
         const allowedPages = allowedPagesByRole[role] || allowedPagesByRole.cliente;

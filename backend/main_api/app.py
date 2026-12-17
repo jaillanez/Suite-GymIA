@@ -598,6 +598,7 @@ class ClassBooking(db.Model):
     waitlist_position = db.Column(db.Integer, nullable=True)
     # De dónde salió la clase: free | current | contract:<id>. NULL en reservas viejas o en espera.
     credit_source = db.Column(db.String(30), nullable=True)
+    attended = db.Column(db.Boolean, nullable=True)  # None = sin marcar; lo marca el estudio en Turnos
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     __table_args__ = (
@@ -619,6 +620,7 @@ class PublicClassBooking(db.Model):
     waitlist_position = db.Column(db.Integer, nullable=True)
     # De dónde salió la clase: free | current | contract:<id>. NULL en reservas viejas o en espera.
     credit_source = db.Column(db.String(30), nullable=True)
+    attended = db.Column(db.Boolean, nullable=True)
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -715,6 +717,9 @@ def ensure_schema_updates():
     for booking_table in ('class_bookings', 'public_class_bookings'):
         if 'credit_source' not in {col['name'] for col in inspector.get_columns(booking_table)}:
             db.session.execute(text(f'ALTER TABLE {booking_table} ADD COLUMN credit_source VARCHAR(30)'))
+            db.session.commit()
+        if 'attended' not in {col['name'] for col in inspector.get_columns(booking_table)}:
+            db.session.execute(text(f'ALTER TABLE {booking_table} ADD COLUMN attended BOOLEAN'))
             db.session.commit()
     # Nombre de abono único por gimnasio, sin distinguir mayúsculas.
     db.session.execute(text(
@@ -2595,6 +2600,8 @@ def list_day_classes_for_admin():
             'unlimited': user_has_unlimited_classes(member, day) if member else False,
             'classes_left': int(member.class_credits or 0) if member else None,
             'uses_class': booking.credit_source != 'free',
+            'attended': booking.attended,
+            'whatsapp': whatsapp_number((member.phone if member else None) or getattr(booking, 'client_phone', None)),
         })
 
     branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
@@ -2667,6 +2674,30 @@ def book_class_for_member(session_id):
     store_idempotent_response(idempotency_key, endpoint, admin_user.id, payload, 201)
     db.session.commit()
     return jsonify(payload), 201
+
+
+@app.route('/api/v1/admin/class-sessions/<int:session_id>/bookings/<kind>/<int:booking_id>/attendance', methods=['PUT'])
+@jwt_required()
+def mark_booking_attendance(session_id, kind, booking_id):
+    """El estudio marca si el alumno vino (true), faltó (false) o lo deja sin marcar (null). Solo con la clase empezada."""
+    admin_user, session, error = _get_session_for_admin(session_id, allow_staff=True)
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    attended = data.get('attended')
+    if 'attended' not in data or attended not in (True, False, None):
+        return build_error_response('Indicá si vino o faltó', 400, 'validation_error')
+    if session.starts_at > local_now():
+        return build_error_response('La asistencia se marca cuando empieza la clase', 400, 'validation_error')
+    model = {'member': ClassBooking, 'public': PublicClassBooking}.get(kind)
+    booking = model.query.filter_by(id=booking_id, session_id=session_id).first() if model else None
+    if not booking or booking.status != 'confirmed':
+        return build_error_response('Turno no encontrado', 404, 'not_found')
+    booking.attended = attended
+    create_audit_log('class_attendance_marked', 'class_booking', entity_id=booking.id, actor_user_id=admin_user.id,
+                     detail=f'session_id={session_id};kind={kind};attended={attended}')
+    db.session.commit()
+    return jsonify({'success': True, 'attended': booking.attended})
 
 
 @app.route('/api/v1/admin/class-sessions/<int:session_id>/bookings/<kind>/<int:booking_id>', methods=['DELETE'])
@@ -4886,6 +4917,17 @@ def get_admin_overview():
             'plan_status': member.plan_status, 'plan_end_date': member.plan_end_date,
             'class_credits': member.class_credits, 'unlimited': user_has_unlimited_classes(member, today)}, today)] += 1
 
+    # Ausencias de los últimos 7 días, solo sobre lo que el estudio marcó en Turnos.
+    past = ClassSession.query.with_entities(ClassSession.id, ClassSession.branch_id).filter(
+        ClassSession.gym_settings_id == gym_settings.id, ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= start - timedelta(days=7), ClassSession.starts_at <= now).all()
+    past_ids = [row.id for row in past if staff_sees_branch(user, gym_settings, row.branch_id)]
+    marks = []
+    for model in (ClassBooking, PublicClassBooking):
+        if past_ids:
+            marks += [row[0] for row in db.session.query(model.attended).filter(
+                model.session_id.in_(past_ids), model.status == 'confirmed', model.attended.isnot(None))]
+
     income = None
     if user.role == 'admin':
         # Cobros e ingresos del mes, sin anulados (egresos aparte en Caja).
@@ -4904,6 +4946,7 @@ def get_admin_overview():
         'today_sessions': today_sessions,
         'bookings_today': sum(s['booked'] for s in today_sessions),
         'income_month': income,
+        'absences': {'percent': overview_rules.absence_percent(marks), 'marked': len(marks)},
         'members': {**counts, 'active': counts['al_dia'] + counts['por_renovar'] + counts['sin_clases']},
     })
 

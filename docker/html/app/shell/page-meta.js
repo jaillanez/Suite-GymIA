@@ -16,6 +16,7 @@ export const PAGE_META = {
   'admin-bookings': { title: 'Turnos', accent: '' },
   'admin-cash': { title: 'Caja', accent: '' },
   'admin-assistant': { title: 'Pedile a', accent: BRAND.assistantName },
+  'admin-reminders': { title: 'Avisos', accent: 'de clase' },
   'admin-staff': { title: 'Equipo', accent: '' },
   'admin-memberships': { title: 'Abonos', accent: '' },
   'admin-invoices': { title: 'Facturas', accent: 'Admin' },
