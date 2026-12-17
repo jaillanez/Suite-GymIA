@@ -5135,12 +5135,12 @@ def send_support_message(conversation_id):
 @jwt_required()
 def get_gym_settings():
     user_id = int(get_jwt_identity())
-    settings = GymSettings.query.filter_by(admin_id=user_id).first()
-    if not settings:
-        # Recepción ve el nombre y los colores de su gimnasio (solo lectura).
-        viewer = db.session.get(User, user_id)
-        if is_active_staff(viewer):
-            settings = db.session.get(GymSettings, viewer.gym_settings_id)
+    viewer = db.session.get(User, user_id)
+    settings = None
+    # Un admin ve su gimnasio aunque no sea el dueño (otro admin del mismo estudio);
+    # recepción ve el nombre y los colores de su gimnasio (solo lectura).
+    if viewer and (viewer.role == 'admin' or is_active_staff(viewer)):
+        settings = get_gym_settings_for_user(viewer)
     
     if not settings:
         return jsonify({
@@ -5181,7 +5181,7 @@ def update_gym_settings():
     user_id = user.id
     
     data = request.json
-    settings = GymSettings.query.filter_by(admin_id=user_id).first()
+    settings = get_gym_settings_for_user(user)
     
     if not settings:
         settings = GymSettings(admin_id=user_id)
@@ -5484,7 +5484,7 @@ def upload_logo():
         
         logo_url = f"/uploads/{filename}"
         
-        settings = GymSettings.query.filter_by(admin_id=user_id).first()
+        settings = get_gym_settings_for_user(db.session.get(User, user_id))
         if settings:
             settings.logo_url = logo_url
             settings.updated_at = datetime.utcnow()
