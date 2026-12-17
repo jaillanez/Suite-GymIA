@@ -228,7 +228,21 @@ function init() {
   }
 }
 
+function setupPasswordToggle() {
+  const button = document.getElementById("togglePassword");
+  const input = document.getElementById("password");
+  if (!button || !input) return;
+  button.addEventListener("click", () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.setAttribute("aria-pressed", String(show));
+    button.setAttribute("aria-label", show ? "Ocultar contraseña" : "Mostrar contraseña");
+    input.focus();
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   applyBrand();
+  setupPasswordToggle();
   init();
 });

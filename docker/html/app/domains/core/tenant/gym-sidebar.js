@@ -14,8 +14,10 @@ export function createGymSidebarHandlers({ apiCall }) {
           document.getElementById("sidebar-logo").src = settings.logo_url;
         }
       }
+      return settings || null;
     } catch (_error) {
       // noop: fallback visual defaults in sidebar
+      return null;
     }
   }
 

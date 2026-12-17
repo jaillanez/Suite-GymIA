@@ -135,11 +135,14 @@ export function initMemberDashboardPage({ eventBus }) {
         }
 
         await userContext.loadUserProfile();
-        await loadGymSidebarConfig();
+        const gymSettings = await loadGymSidebarConfig();
         await initGymIAChat();
         const role = userContext.getCurrentUserRole();
 
-        const initialPage = getInitialPageFromQuery(role);
+        // Sin gimnasio creado el resto del panel no tiene datos: primero hay que configurarlo.
+        const gymMissing = role === 'admin' && gymSettings && !gymSettings.gym_subdomain;
+        showSetupBanner(gymMissing);
+        const initialPage = gymMissing ? 'admin-gym-config' : getInitialPageFromQuery(role);
         if (initialPage === 'dashboard') {
             await loadDashboard();
             eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page: 'dashboard' });
@@ -151,8 +154,24 @@ export function initMemberDashboardPage({ eventBus }) {
         document.getElementById('current-date').textContent = '📅 ' + today.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     }
 
-    eventBus?.on(APP_EVENTS.TENANT_CONFIG_UPDATED, () => {
-        loadGymSidebarConfig();
+    function showSetupBanner(visible) {
+        let banner = document.getElementById('setup-banner');
+        if (!visible) {
+            banner?.remove();
+            return;
+        }
+        if (banner) return;
+        banner = document.createElement('div');
+        banner.id = 'setup-banner';
+        banner.setAttribute('role', 'status');
+        banner.style.cssText = 'margin:20px 32px 0; padding:14px 18px; border-radius:12px; background:#fff4e0; border:1px solid #f0c27a; color:#5a3b00; font-size:14px; line-height:1.5;';
+        banner.innerHTML = '<strong>Primero creá tu gimnasio.</strong> Completá el nombre y la dirección de la página de reservas, y tocá «Guardar configuración». Después se habilitan Clientes, Turnos, Caja y el resto del panel.';
+        document.getElementById('main-content')?.before(banner);
+    }
+
+    eventBus?.on(APP_EVENTS.TENANT_CONFIG_UPDATED, async () => {
+        const settings = await loadGymSidebarConfig();
+        if (settings?.gym_subdomain) showSetupBanner(false);
     });
 
     bootstrapDashboard();

@@ -7,6 +7,8 @@ import { renewSessionIfNeeded } from '../infrastructure/http/session-renewal.js'
 
 document.addEventListener('DOMContentLoaded', () => {
   applyBrand();
+  const prefix = document.getElementById('gym-subdomain-prefix');
+  if (prefix) prefix.textContent = `${window.location.host}/`;
   const eventBus = createEventBus();
   initTopbarController(eventBus);
   initNotificationsCenter(eventBus);

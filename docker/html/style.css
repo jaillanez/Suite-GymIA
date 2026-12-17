@@ -149,3 +149,13 @@ body {
 .footer-links a:hover {
     color: #e68a00;
 }
+/* ── VER CONTRASEÑA ── */
+.password-field { position: relative; }
+.password-field input { padding-right: 46px; }
+.toggle-password {
+    position: absolute; top: 50%; right: 8px; transform: translateY(-50%);
+    width: 34px; height: 34px; border: none; background: transparent; color: #5b6b6d;
+    border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.toggle-password:hover, .toggle-password:focus-visible { color: #1a5f66; background: rgba(26, 95, 102, 0.08); outline: none; }
+.toggle-password[aria-pressed="false"] .eye-slash { display: none; }
