@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 import secrets
 import logging
@@ -1348,7 +1349,9 @@ def get_vapid_keys():
 
 
 def gym_app_url(gym_settings, query=''):
-    base = f'/{gym_settings.gym_subdomain}' if gym_settings and gym_settings.gym_subdomain else '/'
+    """Ruta (siempre dentro del sitio) de la página del gimnasio, para abrir al tocar una notificación."""
+    slug = (gym_settings.gym_subdomain or '') if gym_settings else ''
+    base = f'/{slug}' if re.fullmatch(r'[A-Za-z0-9_-]{1,80}', slug) else '/'
     return f'{base}?{query}' if query else base
 
 
@@ -1429,7 +1432,7 @@ def claim_notice(user_id, kind, ref):
         return False
 
 
-def spot_candidates(session, gym_settings, require_push=False, limit=recovery_rules.OFFER_LIMIT, today=None):
+def spot_candidates(session, gym_settings, require_push=False, limit=recovery_rules.OFFER_LIMIT, today=None, branch_limit=None):
     """A quién conviene ofrecerle un lugar de esta clase: puede reservarla y no está anotado.
 
     Con require_push (aviso automático) solo cuenta quien tiene la app con avisos y respeta el tope diario.
@@ -1445,6 +1448,8 @@ def spot_candidates(session, gym_settings, require_push=False, limit=recovery_ru
         query = query.filter(User.id.in_(db.session.query(PushSubscription.user_id)))
     if session.branch_id and not gym_settings.members_can_use_all_branches:
         query = query.filter(User.branch_id == session.branch_id)
+    if branch_limit:  # Recepción de una sucursal solo ve a los alumnos de esa sucursal (y a los sin asignar).
+        query = query.filter(db.or_(User.branch_id == branch_limit, User.branch_id.is_(None)))
     members = query.all()
     if not members:
         return []
@@ -1904,9 +1909,14 @@ def save_push_subscription():
     if not push_service.is_allowed_endpoint(endpoint) or len(endpoint) > 1000 or not (0 < len(p256dh) <= 200) or not (0 < len(auth) <= 100):
         return build_error_response('Suscripción inválida', 400, 'validation_error')
     subscription = PushSubscription.query.filter_by(endpoint=endpoint).first()
-    if subscription:
-        # El mismo celular con otra cuenta: los avisos pasan a quien inició sesión ahora.
-        subscription.user_id, subscription.p256dh, subscription.auth = user.id, p256dh, auth
+    if subscription and subscription.user_id != user.id:
+        # El mismo celular con otra cuenta: pasa a quien inició sesión ahora, pero solo si trae las mismas
+        # claves (las tiene únicamente ese navegador). Conocer la dirección sola no alcanza para quedarse los avisos.
+        if not (secrets.compare_digest(subscription.p256dh, p256dh) and secrets.compare_digest(subscription.auth, auth)):
+            return build_error_response('Suscripción inválida', 400, 'validation_error')
+        subscription.user_id = user.id
+    elif subscription:
+        subscription.p256dh, subscription.auth = p256dh, auth
     else:
         db.session.add(PushSubscription(user_id=user.id, endpoint=endpoint, p256dh=p256dh, auth=auth))
     try:
@@ -2913,7 +2923,8 @@ def list_spot_offers():
                 'message': recovery_rules.whatsapp_offer_text(
                     c['member'].name, session.class_type, session.starts_at, today, gym_settings.gym_name or BRAND_NAME,
                     branch_name),
-            } for c in spot_candidates(session, gym_settings, limit=3, today=today)],
+            } for c in spot_candidates(session, gym_settings, limit=3, today=today,
+                                       branch_limit=staff_branch_id(admin_user, gym_settings))],
         })
         if len(offers) >= 8:
             break

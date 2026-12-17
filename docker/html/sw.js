@@ -55,7 +55,12 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const target = new URL(event.notification.data?.url || "/", self.location.origin).href;
+  // Solo abre páginas de este mismo sitio, aunque la notificación traiga otra dirección.
+  let target = `${self.location.origin}/`;
+  try {
+    const url = new URL(event.notification.data?.url || "/", self.location.origin);
+    if (url.origin === self.location.origin) target = url.href;
+  } catch (_error) { /* dirección inválida: abre el inicio */ }
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const open = windows.find((client) => client.url.startsWith(self.location.origin));
