@@ -458,11 +458,14 @@ class PushSubscription(db.Model):
     __tablename__ = 'push_subscriptions'
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
-    endpoint = db.Column(db.Text, nullable=False, unique=True)
+    endpoint = db.Column(db.Text, nullable=False)
     p256dh = db.Column(db.String(200), nullable=False)
     auth = db.Column(db.String(100), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_sent_at = db.Column(db.DateTime)
+
+    # Una fila por cuenta y celular: una suscripción nunca pasa de una cuenta a otra.
+    __table_args__ = (db.UniqueConstraint('user_id', 'endpoint', name='uq_push_subscription_user_endpoint'),)
 
 
 class PushNotice(db.Model):
@@ -697,6 +700,12 @@ class SupportMessage(db.Model):
 
 def ensure_schema_updates():
     inspector = inspect(db.engine)
+    if db.engine.dialect.name == 'postgresql':
+        # push_subscriptions nació con el endpoint único; ahora la clave es (cuenta, endpoint).
+        db.session.execute(text('ALTER TABLE push_subscriptions DROP CONSTRAINT IF EXISTS push_subscriptions_endpoint_key'))
+        db.session.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_push_subscription_user_endpoint '
+                                'ON push_subscriptions (user_id, endpoint)'))
+        db.session.commit()
     user_columns = {col['name'] for col in inspector.get_columns('users')}
     if 'gym_settings_id' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN gym_settings_id INTEGER'))
@@ -1909,12 +1918,17 @@ def save_push_subscription():
     if (not push_service.is_allowed_endpoint(endpoint) or len(endpoint) > 1000
             or not re.fullmatch(r'[A-Za-z0-9_=-]{1,200}', p256dh) or not re.fullmatch(r'[A-Za-z0-9_=-]{1,100}', auth)):
         return build_error_response('Suscripción inválida', 400, 'validation_error')
-    subscription = PushSubscription.query.filter_by(endpoint=endpoint).first()
+    # Cada cuenta tiene su propia fila: registrar la dirección de otro celular no le quita ni le bloquea los avisos
+    # a su dueño. Si el mismo navegador entra con otra cuenta (mismas claves, que solo tiene ese navegador), se
+    # borran las filas de las cuentas anteriores para que no le lleguen avisos ajenos.
+    for other in PushSubscription.query.filter(PushSubscription.endpoint == endpoint,
+                                               PushSubscription.user_id != user.id).all():
+        if (secrets.compare_digest(other.p256dh.encode(), p256dh.encode())
+                and secrets.compare_digest(other.auth.encode(), auth.encode())):
+            db.session.delete(other)
+    subscription = PushSubscription.query.filter_by(endpoint=endpoint, user_id=user.id).first()
     if subscription:
-        # Gana el último registro (por ejemplo, el mismo celular con otra cuenta). Es seguro: el aviso solo va a
-        # la dirección del celular, nunca a quien la registró, y el navegador real vuelve a registrarse cada vez
-        # que se abre la app, así que si alguien con la dirección la pisa, se corrige sola.
-        subscription.user_id, subscription.p256dh, subscription.auth = user.id, p256dh, auth
+        subscription.p256dh, subscription.auth = p256dh, auth
     else:
         db.session.add(PushSubscription(user_id=user.id, endpoint=endpoint, p256dh=p256dh, auth=auth))
     try:
