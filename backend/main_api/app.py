@@ -1906,17 +1906,15 @@ def save_push_subscription():
     endpoint = str(data.get('endpoint') or '').strip()
     keys = data.get('keys') if isinstance(data.get('keys'), dict) else {}
     p256dh, auth = str(keys.get('p256dh') or '').strip(), str(keys.get('auth') or '').strip()
-    if not push_service.is_allowed_endpoint(endpoint) or len(endpoint) > 1000 or not (0 < len(p256dh) <= 200) or not (0 < len(auth) <= 100):
+    if (not push_service.is_allowed_endpoint(endpoint) or len(endpoint) > 1000
+            or not re.fullmatch(r'[A-Za-z0-9_=-]{1,200}', p256dh) or not re.fullmatch(r'[A-Za-z0-9_=-]{1,100}', auth)):
         return build_error_response('Suscripción inválida', 400, 'validation_error')
     subscription = PushSubscription.query.filter_by(endpoint=endpoint).first()
-    if subscription and subscription.user_id != user.id:
-        # El mismo celular con otra cuenta: pasa a quien inició sesión ahora, pero solo si trae las mismas
-        # claves (las tiene únicamente ese navegador). Conocer la dirección sola no alcanza para quedarse los avisos.
-        if not (secrets.compare_digest(subscription.p256dh, p256dh) and secrets.compare_digest(subscription.auth, auth)):
-            return build_error_response('Suscripción inválida', 400, 'validation_error')
-        subscription.user_id = user.id
-    elif subscription:
-        subscription.p256dh, subscription.auth = p256dh, auth
+    if subscription:
+        # Gana el último registro (por ejemplo, el mismo celular con otra cuenta). Es seguro: el aviso solo va a
+        # la dirección del celular, nunca a quien la registró, y el navegador real vuelve a registrarse cada vez
+        # que se abre la app, así que si alguien con la dirección la pisa, se corrige sola.
+        subscription.user_id, subscription.p256dh, subscription.auth = user.id, p256dh, auth
     else:
         db.session.add(PushSubscription(user_id=user.id, endpoint=endpoint, p256dh=p256dh, auth=auth))
     try:
