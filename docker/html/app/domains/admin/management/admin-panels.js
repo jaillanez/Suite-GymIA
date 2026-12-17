@@ -3,6 +3,7 @@ import { escapeHtml } from "../../../core/security/html.js";
 import { isStaffUser, staffBranchId } from "../../../core/auth/current-user.js";
 import { mountMemberImport } from "./member-import.js";
 import { createMemberProfileHandlers } from "./member-profile.js";
+import { avatar, progressBar } from "./visual.js";
 
 /**
  * @param {{ apiCall: Function, formatDate: Function, navigate?: (page: string) => void }} deps
@@ -54,6 +55,9 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
   let branches = [];
   let classBranchFilter = "";
   let userBranchFilter = "";
+  let userStatusFilter = "";
+  let userSearch = "";
+  let newClientOpen = false;
 
   async function loadBranchList() {
     const response = await apiCall("/v1/admin/branches");
@@ -555,77 +559,6 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     resetEditingState();
   }
 
-  async function loadAdminDashboard() {
-    const data = await apiCall("/admin/dashboard");
-    const container = document.getElementById("admin-dashboard");
-    if (data?.stats) {
-      container.innerHTML = `
-        <div class="stats-grid">
-          <button type="button" class="stat-card stat-card-link" data-page="admin-invoices">
-            <div class="stat-icon">💰</div>
-            <div class="stat-value">$${(data.stats.billing_total || data.stats.total_revenue || 0).toLocaleString()}</div>
-            <div class="stat-label">Facturación Total</div>
-          </button>
-          <button type="button" class="stat-card stat-card-link" data-page="admin-schedules">
-            <div class="stat-icon">📅</div>
-            <div class="stat-value">${data.stats.total_bookings || 0}</div>
-            <div class="stat-label">Turnos Totales</div>
-          </button>
-          <button type="button" class="stat-card stat-card-link" data-page="admin-schedules">
-            <div class="stat-icon">⚠️</div>
-            <div class="stat-value">${data.stats.cancelled_bookings_30d || 0}</div>
-            <div class="stat-label">Turnos cancelados (30 días)</div>
-          </button>
-          <button type="button" class="stat-card stat-card-link" data-page="admin-schedules">
-            <div class="stat-icon">🏋️</div>
-            <div class="stat-value">${data.stats.total_classes || 0}</div>
-            <div class="stat-label">Clases Totales</div>
-          </button>
-          <button type="button" class="stat-card stat-card-link" data-page="admin-users">
-            <div class="stat-icon">👥</div>
-            <div class="stat-value">${data.stats.total_users || 0}</div>
-            <div class="stat-label">Clientes Totales</div>
-          </button>
-          <button type="button" class="stat-card stat-card-link" data-page="admin-users">
-            <div class="stat-icon">✓</div>
-            <div class="stat-value">${data.stats.active_users || 0}</div>
-            <div class="stat-label">Membresías Activas</div>
-          </button>
-        </div>
-        <div style="margin-top:24px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
-            <h3 style="font-size:16px;">Últimos clientes registrados</h3>
-            <button type="button" class="btn-sm" data-page="admin-users">Ver todos</button>
-          </div>
-          ${data.recent_users
-            .map(
-              (user) => `
-            <div style="display:flex; justify-content:space-between; padding:12px; background:var(--bg3); border-radius:8px; margin-bottom:8px;">
-              <div>
-                <div style="font-weight:600;">${escapeHtml(user.name)}</div>
-                <div style="font-size:12px; color:var(--text-muted);">${escapeHtml(user.email)}</div>
-              </div>
-              <span style="padding:4px 10px; background:${
-                user.plan_status === "active" ? "rgba(78,205,196,0.15)" : "rgba(230,138,0,0.15)"
-              }; color:${user.plan_status === "active" ? "var(--success)" : "var(--orange)"}; border-radius:20px; font-size:11px; font-weight:700;">
-                ${escapeHtml(user.plan || "Sin plan")}
-              </span>
-            </div>
-          `,
-            )
-            .join("")}
-        </div>
-      `;
-      if (navigate) {
-        container.querySelectorAll("[data-page]").forEach((element) => {
-          element.addEventListener("click", () => navigate(element.dataset.page));
-        });
-      }
-    } else {
-      container.innerHTML = '<p style="color:var(--danger);">Error al cargar datos de administración</p>';
-    }
-  }
-
   async function loadAdminUsers() {
     const container = document.getElementById("admin-users");
     if (!container) {
@@ -640,53 +573,67 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
       container.innerHTML = '<p style="color:var(--danger);">Error al cargar los clientes</p>';
       return;
     }
+    // Administradores y recepción se ven en «Equipo»: acá solo alumnos.
+    usersData.users = usersData.users.filter((user) => user.role === "cliente");
 
-    const renderUsersRows = (users) =>
-      users
-        .map(
-          (user) => `
-            <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.name)} ${escapeHtml(user.last_name || "")}</td>
-              <td style="padding:12px 8px; font-size:13px; color:var(--text-muted);">${escapeHtml(user.email || "-")}${
-                user.dni ? `<div style="font-size:11px;">DNI ${escapeHtml(user.dni)}</div>` : ""
-              }</td>
-              <td style="padding:12px 8px; font-size:13px;">${escapeHtml(user.gym_name || "-")}${
-                branches.length && user.role === "cliente"
-                  ? `<div style="font-size:11px; color:${user.branch_name ? "var(--text-muted)" : "var(--danger)"};">${escapeHtml(user.branch_name || "Sin sucursal")}</div>`
-                  : ""
-              }</td>
-              <td style="padding:12px 8px; text-align:center;"><span style="padding:4px 10px; background:var(--bg3); border-radius:20px; font-size:11px;">${escapeHtml(user.plan || "Sin plan")}</span></td>
-              <td style="padding:12px 8px; text-align:center;">
-                <span style="padding:4px 10px; background:${
-                  user.plan_status === "active" ? "rgba(78,205,196,0.15)" : "rgba(255,107,107,0.15)"
-                }; color:${user.plan_status === "active" ? "var(--success)" : "var(--danger)"}; border-radius:20px; font-size:11px; font-weight:700;">
-                  ${user.plan_status === "active" ? "Activo" : "Inactivo"}
-                </span>
-              </td>
-              <td style="padding:12px 8px; text-align:center;">
-                <span style="padding:4px 10px; background:${
-                  user.role === "admin" ? "rgba(230,138,0,0.15)" : "rgba(26,95,102,0.15)"
-                }; color:${user.role === "admin" ? "var(--orange)" : "var(--teal)"}; border-radius:20px; font-size:11px; font-weight:700;">
-                  ${user.role === "admin" ? "Admin" : "Cliente"}
-                </span>
-              </td>
-              <td style="padding:12px 8px; text-align:center; font-weight:700;">${escapeHtml(user.class_credits ?? 0)}</td>
-              <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_from ? formatDate(user.class_credits_from) : "-"}</td>
-              <td style="padding:12px 8px; text-align:center; font-size:12px; color:var(--text-muted);">${user.class_credits_until ? formatDate(user.class_credits_until) : "-"}</td>
-              <td style="padding:12px 8px; text-align:right; white-space:nowrap;">
-                ${user.role === "cliente" ? `<button type="button" class="user-profile-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer; font-size:12px;">Ficha</button>` : ""}
-                ${staff ? "" : `<button type="button" class="user-edit-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; margin-right:6px; background:transparent; border:1px solid var(--border); border-radius:8px; color:var(--text); cursor:pointer; font-size:12px;">Editar</button>
-                <button type="button" class="user-add-credits-btn" data-user-id="${escapeHtml(user.id)}" style="padding:6px 10px; background:rgba(26,95,102,0.15); border:1px solid rgba(26,95,102,0.35); border-radius:8px; color:var(--teal); cursor:pointer; font-size:12px;">+ Clases</button>`}
-              </td>
-            </tr>
-          `,
-        )
-        .join("");
+    const today = new Date().toLocaleDateString("en-CA");
+    const STATUS = {
+      al_dia: { label: "Al día", color: "var(--teal)" },
+      por_renovar: { label: "Por renovar", color: "var(--orange)" },
+      sin_clases: { label: "Sin clases", color: "#c0392b" },
+      sin_abono: { label: "Sin abono", color: "var(--text-muted)" },
+    };
+    const btn = "padding:7px 10px; border-radius:8px; cursor:pointer; font-size:12px; font:inherit; font-size:12px;";
+    const renderUserCard = (user) => {
+      const name = `${user.name || ""} ${user.last_name || ""}`.trim();
+      const isMember = user.role === "cliente";
+      const status = STATUS[user.status] || null;
+      const credits = Number(user.class_credits ?? 0);
+      const total = Math.max(Number(user.class_credits_total ?? 0), credits);
+      const low = isMember && !user.classes_unlimited && user.status !== "sin_abono" && credits <= 1;
+      const subtitle = [user.plan || (isMember ? "Sin abono" : user.role === "admin" ? "Administrador" : "Equipo"),
+        branches.length && isMember ? (user.branch_name || "Sin sucursal") : null].filter(Boolean).join(" · ");
+      const ends = user.plan_end_date && isMember
+        ? `${user.plan_end_date < today ? "Venció" : "Vence"} ${formatDate(user.plan_end_date)}` : "";
+      return `
+        <article style="background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px 14px; display:grid; gap:8px;">
+          <div style="display:flex; gap:10px; align-items:center;">
+            ${avatar(name)}
+            <div style="flex:1; min-width:0;">
+              <div style="font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(name)}</div>
+              <div style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(subtitle)}</div>
+            </div>
+            ${isMember ? `<div style="text-align:right; line-height:1.05;">
+              <div style="font-size:${user.classes_unlimited ? 14 : 22}px; font-weight:700; color:${low ? "#c0392b" : "var(--text)"};">${user.classes_unlimited ? "Libre" : escapeHtml(credits)}</div>
+              <div style="font-size:11px; color:var(--text-muted);">${user.classes_unlimited ? "" : credits === 1 ? "clase" : "clases"}</div>
+            </div>` : ""}
+          </div>
+          ${isMember && !user.classes_unlimited && total > 0 ? progressBar(credits, total, low ? "#c0392b" : "var(--teal)", `Le quedan ${credits} de ${total} clases`) : ""}
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between;">
+            <div style="font-size:12px; display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              ${status ? `<span style="font-weight:700; color:${status.color};">● ${status.label}</span>` : ""}
+              ${ends ? `<span style="color:var(--text-muted);">${escapeHtml(ends)}</span>` : ""}
+              ${user.dni ? `<span style="color:var(--text-muted);">DNI ${escapeHtml(user.dni)}</span>` : ""}
+            </div>
+            <div style="display:flex; gap:6px;">
+              ${isMember ? `<button type="button" class="user-profile-btn" data-user-id="${escapeHtml(user.id)}" style="${btn} background:var(--teal); border:none; color:#fff;">Ficha</button>` : ""}
+              ${staff ? "" : `<button type="button" class="user-edit-credits-btn" data-user-id="${escapeHtml(user.id)}" style="${btn} background:transparent; border:1px solid var(--border); color:var(--text);">Editar</button>
+              <button type="button" class="user-add-credits-btn" data-user-id="${escapeHtml(user.id)}" style="${btn} background:rgba(26,95,102,0.12); border:1px solid rgba(26,95,102,0.35); color:var(--teal);">+ Clases</button>`}
+            </div>
+          </div>
+        </article>`;
+    };
+    const renderUsersRows = (users) => users.map(renderUserCard).join("");
+    const statusCount = (key) => usersData.users.filter((u) => u.role === "cliente" && u.status === key).length;
+    const chips = [["", "Todos", usersData.users.filter((u) => u.role === "cliente").length],
+      ["por_renovar", "Por renovar", statusCount("por_renovar")], ["sin_clases", "Sin clases", statusCount("sin_clases")],
+      ["sin_abono", "Sin abono", statusCount("sin_abono")]];
 
     container.innerHTML = `
       <div id="admin-member-import"></div>
-      <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border); margin-bottom:20px;">
-        <h4 style="font-size:14px; margin-bottom:12px;">Crear cliente</h4>
+      <details id="new-client-box" ${newClientOpen ? "open" : ""} style="margin-bottom:16px;">
+        <summary style="display:inline-block; list-style:none; cursor:pointer; padding:10px 16px; background:var(--teal); color:#fff; border-radius:10px; font-weight:600;">+ Nuevo alumno</summary>
+      <div style="padding:16px; background:var(--bg3); border-radius:12px; border:1px solid var(--border); margin-top:10px;">
         <form id="admin-create-client-form" style="display:grid; gap:10px;">
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
             <input id="new-client-name" type="text" placeholder="Nombre" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
@@ -711,36 +658,24 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
           </div>
         </form>
       </div>
+      </details>
 
-      ${branches.length ? `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:10px;">
-        <label for="admin-users-branch-filter" style="font-size:12px; color:var(--text-muted);">Filtrar clientes por sucursal</label>
-        <select id="admin-users-branch-filter" style="min-width:220px; padding:8px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text);">
+      <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:10px;">
+        <input id="admin-users-search" type="search" value="${escapeHtml(userSearch)}" placeholder="Buscar por nombre, DNI o teléfono" aria-label="Buscar alumno"
+          style="flex:1; min-width:220px; padding:10px 12px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text); font:inherit;">
+        ${branches.length ? `<select id="admin-users-branch-filter" aria-label="Filtrar por sucursal" style="padding:10px; background:var(--card); border:1px solid var(--border); border-radius:10px; color:var(--text);">
           <option value="">Todas las sucursales</option>
           ${branchOptions()}
           <option value="none">Sin sucursal</option>
-        </select>
-      </div>` : ""}
-
-      <table style="width:100%; border-collapse:collapse;">
-        <thead>
-          <tr style="border-bottom:1px solid var(--border);">
-            <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Nombre</th>
-            <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Email</th>
-            <th style="text-align:left; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Gimnasio</th>
-            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Plan</th>
-            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Estado</th>
-            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Rol</th>
-            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Clases disponibles</th>
-            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Desde</th>
-            <th style="text-align:center; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Hasta</th>
-            <th style="text-align:right; padding:12px 8px; font-size:11px; color:var(--text-muted); text-transform:uppercase;">Acciones</th>
-          </tr>
-        </thead>
-        <tbody id="admin-users-table-body">
-          ${renderUsersRows(usersData.users)}
-        </tbody>
-      </table>
+        </select>` : ""}
+      </div>
+      <div role="group" aria-label="Filtrar alumnos" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+        ${chips.map(([key, label, count]) => `<button type="button" class="user-chip" data-status="${key}" aria-pressed="${userStatusFilter === key}"
+          style="padding:7px 12px; border-radius:20px; cursor:pointer; font:inherit; font-size:13px; font-weight:600; border:1px solid ${userStatusFilter === key ? "var(--teal)" : "var(--border)"}; background:${userStatusFilter === key ? "var(--teal)" : "var(--card)"}; color:${userStatusFilter === key ? "#fff" : "var(--text)"};">
+          ${label} <span style="opacity:0.7; margin-left:4px;">${count}</span></button>`).join("")}
+      </div>
+      <div id="admin-users-count" style="font-size:12px; color:var(--text-muted); margin-bottom:8px;"></div>
+      <div id="admin-users-table-body" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); gap:10px;"></div>
 
       <div id="admin-add-credits-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.45); z-index:1200; align-items:center; justify-content:center; padding:20px;">
         <div style="width:100%; max-width:420px; background:var(--card); border:1px solid var(--border); border-radius:14px; box-shadow:0 16px 40px rgba(0,0,0,0.28); overflow:hidden;">
@@ -876,24 +811,44 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
       }
     });
 
+    const searchInput = document.getElementById("admin-users-search");
+    const countLabel = document.getElementById("admin-users-count");
+    const normalizeText = (value) => String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const applyUserFilters = () => {
+      const words = normalizeText(userSearch).split(/\s+/).filter(Boolean);
+      const filtered = usersData.users.filter((user) => {
+        if (userBranchFilter && !(user.role === "cliente" && String(user.branch_id || "none") === userBranchFilter)) return false;
+        if (userStatusFilter && user.status !== userStatusFilter) return false;
+        const haystack = normalizeText(`${user.name} ${user.last_name || ""} ${user.dni || ""} ${user.phone || ""} ${user.email || ""}`);
+        return words.every((word) => haystack.includes(word));
+      });
+      countLabel.textContent = `${filtered.length} ${filtered.length === 1 ? "persona" : "personas"}`;
+      tableBody.innerHTML = filtered.length
+        ? renderUsersRows(filtered)
+        : '<p style="padding:16px; color:var(--text-muted); font-size:13px;">No hay alumnos con ese filtro.</p>';
+    };
     filterSelect?.addEventListener("change", () => {
       userBranchFilter = filterSelect.value;
-      const filteredUsers = userBranchFilter
-        ? usersData.users.filter((user) => user.role === "cliente" && String(user.branch_id || "none") === userBranchFilter)
-        : usersData.users;
-
-        if (!filteredUsers.length) {
-          tableBody.innerHTML =
-          '<tr><td colspan="10" style="padding:16px; text-align:center; color:var(--text-muted);">No hay clientes en la sucursal seleccionada.</td></tr>';
-        return;
-      }
-
-      tableBody.innerHTML = renderUsersRows(filteredUsers);
+      applyUserFilters();
     });
-    if (filterSelect && userBranchFilter) {
-      filterSelect.value = userBranchFilter;
-      filterSelect.dispatchEvent(new Event("change"));
-    }
+    if (filterSelect) filterSelect.value = userBranchFilter;
+    searchInput?.addEventListener("input", () => {
+      userSearch = searchInput.value;
+      applyUserFilters();
+    });
+    container.querySelectorAll(".user-chip").forEach((chip) => chip.addEventListener("click", () => {
+      userStatusFilter = chip.dataset.status;
+      container.querySelectorAll(".user-chip").forEach((other) => {
+        const active = other === chip;
+        other.setAttribute("aria-pressed", String(active));
+        other.style.background = active ? "var(--teal)" : "var(--card)";
+        other.style.color = active ? "#fff" : "var(--text)";
+        other.style.borderColor = active ? "var(--teal)" : "var(--border)";
+      });
+      applyUserFilters();
+    }));
+    document.getElementById("new-client-box")?.addEventListener("toggle", (event) => { newClientOpen = event.target.open; });
+    applyUserFilters();
 
     tableBody?.addEventListener('click', async (event) => {
       const target = event.target;
@@ -1048,7 +1003,6 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
   }
 
   return {
-    loadAdminDashboard,
     loadAdminUsers,
     loadAdminInvoices,
     loadAdminSchedules,

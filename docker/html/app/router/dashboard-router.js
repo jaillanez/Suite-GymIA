@@ -1,5 +1,6 @@
 import { canAccessPage } from '../core/auth/authorization.js';
 import { APP_EVENTS } from '../core/events/event-types.js';
+import { markActiveTab } from '../shell/menu-shell.js';
 
 export function createDashboardRouter(handlers) {
   function activateSection(sectionId) {
@@ -11,6 +12,8 @@ export function createDashboardRouter(handlers) {
     if (!canAccessPage(handlers.getCurrentUserRole(), page)) {
       return;
     }
+    markActiveTab(page);
+    window.scrollTo(0, 0);
 
     document.querySelectorAll('.nav-item').forEach((item) => item.classList.remove('active'));
     const eventTarget = triggerElement || window.event?.currentTarget;

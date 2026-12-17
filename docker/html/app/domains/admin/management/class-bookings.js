@@ -1,6 +1,7 @@
 import { escapeHtml } from "../../../core/security/html.js";
 import { staffBranchId } from "../../../core/auth/current-user.js";
 import { newIdempotencyKey } from "./membership-types.js";
+import { fillColor, seatDots } from "./visual.js";
 
 const INPUT = "padding:9px 10px; background:var(--bg3); border:1px solid var(--border); border-radius:8px; color:var(--text); font:inherit; font-size:13px;";
 const BTN_PRIMARY = "padding:9px 14px; background:var(--teal); border:none; border-radius:8px; color:#fff; cursor:pointer; font-weight:600;";
@@ -15,6 +16,15 @@ const fullName = (user) => `${user.name || ""} ${user.last_name || ""}`.trim();
 function addDays(iso, days) {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+const WEEKDAYS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+
+/** Lunes de la semana de una fecha aaaa-mm-dd. */
+function weekStart(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return addDays(iso, -((weekday + 6) % 7));
 }
 
 /** Texto plano (para alert/textContent) con los alumnos que quedaron sin turno y hay que avisar. */
@@ -69,14 +79,32 @@ export function createClassBookingsHandlers({ apiCall }) {
     const visible = sessions.filter((s) => !branchId || !s.branch_id || String(s.branch_id) === branchId);
     const [y, m, d] = day.split("-").map(Number);
     const title = new Date(y, m - 1, d).toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
+    const monday = weekStart(day);
+    const strip = Array.from({ length: 7 }, (_, i) => {
+      const iso = addDays(monday, i);
+      const [, , dd] = iso.split("-").map(Number);
+      const [yy, mm] = iso.split("-").map(Number);
+      const weekday = WEEKDAYS[new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay()];
+      const selected = iso === day;
+      return `<button type="button" data-day="${iso}" aria-pressed="${selected}" aria-label="${weekday} ${dd}${iso === today ? " (hoy)" : ""}"
+        style="flex:1; min-width:40px; padding:8px 2px; border-radius:12px; cursor:pointer; font:inherit; line-height:1.2;
+        border:1px solid ${selected ? "var(--teal)" : "var(--border)"}; background:${selected ? "var(--teal)" : "var(--card)"}; color:${selected ? "#fff" : "var(--text)"};">
+        <span style="display:block; font-size:11px; opacity:0.8;">${weekday}</span>
+        <span style="display:block; font-size:17px; font-weight:700;">${dd}</span>
+        ${iso === today ? `<span style="display:block; width:5px; height:5px; border-radius:50%; margin:2px auto 0; background:${selected ? "#fff" : "var(--orange)"};"></span>` : ""}
+      </button>`;
+    }).join("");
     root().innerHTML = `
+      <div style="display:flex; gap:6px; align-items:stretch; margin-bottom:12px;">
+        <button type="button" data-day="${addDays(day, -7)}" aria-label="Semana anterior" style="${BTN_SECONDARY}">◀</button>
+        <div style="display:flex; gap:6px; flex:1; min-width:0; overflow-x:auto;">${strip}</div>
+        <button type="button" data-day="${addDays(day, 7)}" aria-label="Semana siguiente" style="${BTN_SECONDARY}">▶</button>
+      </div>
       <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:14px;">
-        <button type="button" data-day="${addDays(day, -1)}" aria-label="Día anterior" style="${BTN_SECONDARY}">◀</button>
         <div>
-          <label for="bookings-day" style="${LABEL}">Día</label>
+          <label for="bookings-day" style="${LABEL}">Ir a una fecha</label>
           <input id="bookings-day" type="date" value="${day}" style="${INPUT}">
         </div>
-        <button type="button" data-day="${addDays(day, 1)}" aria-label="Día siguiente" style="${BTN_SECONDARY}">▶</button>
         ${day === today ? "" : `<button type="button" data-day="${today}" style="${BTN_SECONDARY}">Hoy</button>`}
         ${branches.length ? `
           <div>
@@ -108,11 +136,12 @@ export function createClassBookingsHandlers({ apiCall }) {
             <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">${escapeHtml(details)}</div>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-            <span style="font-size:13px; font-weight:700; color:${free ? "var(--success)" : "var(--danger)"};">${session.bookings.length}/${session.capacity} · ${free ? `${free} ${free === 1 ? "libre" : "libres"}` : "Completa"}</span>
+            <span style="font-size:13px; font-weight:700; color:${fillColor(session.bookings.length, session.capacity)};">${session.bookings.length}/${session.capacity} · ${free ? `${free} ${free === 1 ? "libre" : "libres"}` : "Completa"}</span>
             ${canBook ? `<button type="button" data-action="open-book" style="${BTN_SECONDARY}">+ Anotar alumno</button>` : ""}
             ${session.started ? "" : `<button type="button" data-action="suspend" style="${BTN_SECONDARY} color:var(--danger);">Suspender clase</button>`}
           </div>
         </div>
+        <div style="margin-top:10px;">${seatDots(session.bookings.length, session.capacity)}</div>
         <div data-role="picker"></div>
         ${renderPeople(session.bookings) || '<p style="font-size:13px; color:var(--text-muted); margin-top:10px;">Sin anotados.</p>'}
         ${session.waitlist.length ? `<div style="font-size:12px; font-weight:700; color:var(--orange); margin-top:12px;">Lista de espera</div>${renderPeople(session.waitlist)}` : ""}
@@ -268,7 +297,7 @@ export function createClassBookingsHandlers({ apiCall }) {
       }
       let text = `Turno de ${booking.name} anulado.`;
       if (response.credit_refunded) text += " Se le devolvió la clase.";
-      else if (wantsRefund) text += " La clase no se pudo devolver: el abono que la pagó ya venció. Si querés dársela igual, sumásela desde Clientes.";
+      else if (wantsRefund) text += " La clase no se pudo devolver: el abono que la pagó ya venció. Si querés dársela igual, sumásela desde Alumnos.";
       if (response.waitlist_promoted) text += " Entró el primero de la lista de espera.";
       await loadDay({ ok: !wantsRefund || response.credit_refunded, text });
     }));

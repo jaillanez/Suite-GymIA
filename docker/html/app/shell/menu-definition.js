@@ -41,9 +41,9 @@ export const MENU_ENTRIES = [
 
   { type: 'section', label: 'Administración', roles: ['admin'] },
   { type: 'section', label: 'Recepción', roles: ['recepcion'] },
-  { type: 'item', label: 'Panel Admin', page: 'admin-dashboard', icon: '📊', roles: ['admin'] },
+  { type: 'item', label: 'Resumen', page: 'admin-dashboard', icon: '📊', roles: ['admin'] },
   { type: 'item', label: `Pedile a ${BRAND.assistantName}`, page: 'admin-assistant', icon: '✨', badge: 'IA', roles: ['admin', 'recepcion'] },
-  { type: 'item', label: 'Clientes', page: 'admin-users', icon: '👥', roles: ['admin', 'recepcion'] },
+  { type: 'item', label: 'Alumnos', page: 'admin-users', icon: '👥', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Turnos', page: 'admin-bookings', icon: '📅', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Caja', page: 'admin-cash', icon: '💵', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Equipo', page: 'admin-staff', icon: '🧑‍💼', roles: ['admin'] },
@@ -52,3 +52,28 @@ export const MENU_ENTRIES = [
   { type: 'item', label: 'Configuración de clases', page: 'admin-schedules', icon: '⚙️', roles: ['admin'] },
   { type: 'item', label: 'Config. Gimnasio', page: 'admin-gym-config', icon: '🏢', roles: ['admin'] },
 ];
+
+/**
+ * Barra de abajo en el celular: las secciones de todos los días por rol; el resto queda en «Más».
+ * @type {Record<'cliente'|'admin'|'recepcion', Array<{ page: AppPageId, label: string, icon: string }>>}
+ */
+export const MOBILE_TABS = {
+  admin: [
+    { page: 'admin-dashboard', label: 'Resumen', icon: '📊' },
+    { page: 'admin-bookings', label: 'Turnos', icon: '📅' },
+    { page: 'admin-users', label: 'Alumnos', icon: '👥' },
+    { page: 'admin-cash', label: 'Caja', icon: '💵' },
+  ],
+  recepcion: [
+    { page: 'admin-bookings', label: 'Turnos', icon: '📅' },
+    { page: 'admin-users', label: 'Alumnos', icon: '👥' },
+    { page: 'admin-cash', label: 'Caja', icon: '💵' },
+    { page: 'admin-assistant', label: BRAND.assistantName, icon: '✨' },
+  ],
+  cliente: [
+    { page: 'dashboard', label: 'Inicio', icon: '🏠' },
+    { page: 'turnos', label: 'Turnos', icon: '📅' },
+    { page: 'gymia', label: BRAND.assistantName, icon: '🤖' },
+    { page: 'perfil', label: 'Perfil', icon: '⚙️' },
+  ],
+};

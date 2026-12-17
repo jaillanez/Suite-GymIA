@@ -207,7 +207,7 @@ export function createCashHandlers({ apiCall }) {
     return `
       <form data-role="add-form" novalidate style="${CARD}">
         <h4 style="font-size:14px;">Otro ingreso o egreso</h4>
-        <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">Los cobros de abonos se cargan desde la ficha del alumno (Clientes).</p>
+        <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">Los cobros de abonos se cargan desde la ficha del alumno (Alumnos).</p>
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-top:10px;">
           <div>
             <label for="cash-kind" style="${LABEL}">Tipo</label>

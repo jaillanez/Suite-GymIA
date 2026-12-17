@@ -100,7 +100,7 @@ export function createStaffHandlers({ apiCall }) {
     root().innerHTML = `
       <div style="display:grid; gap:18px;">
         <p style="font-size:13px; color:var(--text-muted);">
-          Recepción maneja <strong>Clientes</strong> (ficha, abonos y cobros), <strong>Turnos</strong> y <strong>Caja</strong>.
+          Recepción maneja <strong>Alumnos</strong> (ficha, abonos y cobros), <strong>Turnos</strong> y <strong>Caja</strong>.
           No ve el panel con números ni cambia la configuración, las clases o los tipos de abono.
           ${branches.length ? "Si le asignás una sucursal, solo ve los alumnos, las clases y la caja de esa sucursal." : ""}
           Solo puede anular los cobros que cargó ese mismo día.

@@ -59,31 +59,7 @@ function renderClasses() {
         <div class="day-header" style="${isToday ? "background:var(--secondary)" : ""}">
           ${headerLabel}${isToday ? " (Hoy)" : ""}
         </div>
-        ${filteredClasses
-          .map(
-            (classItem) => `
-          <div class="class-item">
-            <div class="class-info">
-              <div class="class-time">${classItem.time}</div>
-              <div class="class-details">
-                <h4>${classItem.type}</h4>
-                <p>${classItem.instructor} · ${classItem.duration} min${classItem.branch_name ? ` · 📍 ${escapeHtml(classItem.branch_name)}` : ""}</p>
-                <span class="spots ${classItem.available === 0 ? "low" : classItem.available < 5 ? "low" : "available"}">
-                  ${
-                    classItem.available === 0
-                      ? `Sin cupo · Lista de espera (${classItem.spots} total)`
-                      : `${classItem.available} lugares disponibles de ${classItem.spots}`
-                  }
-                </span>
-              </div>
-            </div>
-            <button class="btn-reserve ${classItem.available === 0 ? 'waitlist' : ''}" onclick="openModal('${classItem.type}', '${dateIso}', '${classItem.time}', '${classItem.instructor}', ${classItem.available}, ${classItem.session_id || 'null'})">
-              ${classItem.available === 0 ? "Lista de espera" : "Reservar"}
-            </button>
-          </div>
-        `,
-          )
-          .join("")}
+        ${filteredClasses.map((classItem) => renderClassItem(classItem, dateIso)).join("")}
       </div>
     `;
   });
@@ -94,6 +70,94 @@ function renderClasses() {
 
   container.innerHTML =
     html || "<p style='text-align:center; color:var(--text-muted); padding:40px;'>No hay clases para los filtros seleccionados</p>";
+}
+
+/** Aviso de cupo: urgencia cuando quedan pocos lugares. Devuelve [texto, clase css]. */
+function spotsLabel(available, spots) {
+  if (available <= 0) return ["Completa · podés anotarte en lista de espera", "full"];
+  if (available === 1) return ["¡Último lugar!", "low"];
+  if (available <= 3) return [`Quedan ${available} lugares`, "low"];
+  return [`${available} de ${spots} libres`, "available"];
+}
+
+function seatBar(available, spots) {
+  if (!spots || spots > 20) return "";
+  const taken = Math.max(spots - available, 0);
+  const color = available <= 0 ? "#2f3b3c" : available <= 3 ? "var(--secondary)" : "var(--primary)";
+  return `<div class="seat-bar" aria-hidden="true">${Array.from({ length: spots }, (_, i) =>
+    `<span style="background:${i < taken ? color : "rgba(0,0,0,0.09)"}"></span>`).join("")}</div>`;
+}
+
+function renderClassItem(classItem, dateIso) {
+  const [label, tone] = spotsLabel(classItem.available, classItem.spots);
+  const details = [classItem.instructor, classItem.duration ? `${classItem.duration} min` : null,
+    classItem.branch_name ? `📍 ${classItem.branch_name}` : null].filter(Boolean).join(" · ");
+  return `
+    <div class="class-item">
+      <div class="class-info">
+        <div class="class-time">${escapeHtml(classItem.time)}</div>
+        <div class="class-details">
+          <h4>${escapeHtml(classItem.type)}</h4>
+          <p>${escapeHtml(details)}</p>
+          ${seatBar(classItem.available, classItem.spots)}
+          <span class="spots ${tone}">${escapeHtml(label)}</span>
+        </div>
+      </div>
+      <button type="button" class="btn-reserve ${classItem.available <= 0 ? "waitlist" : ""}"
+        data-type="${escapeHtml(classItem.type)}" data-date="${escapeHtml(dateIso)}" data-time="${escapeHtml(classItem.time)}"
+        data-instructor="${escapeHtml(classItem.instructor)}" data-available="${Number(classItem.available) || 0}"
+        data-session="${classItem.session_id ? Number(classItem.session_id) : ""}">
+        ${classItem.available <= 0 ? "Lista de espera" : "Reservar"}
+      </button>
+    </div>`;
+}
+
+function formatMoney(value) {
+  return new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 }).format(Number(value || 0));
+}
+
+function durationText(unit, count) {
+  const names = { day: ["día", "días"], week: ["semana", "semanas"], month: ["mes", "meses"] }[unit] || [unit, unit];
+  return count === 1 ? names[0] : `${count} ${names[1]}`;
+}
+
+/** Detalle del abono sin repetir el nombre ("8 clases" ya lo dice el nombre). */
+function planDetail(plan) {
+  const credits = plan.class_credits ? `${Number(plan.class_credits)} ${plan.class_credits === 1 ? "clase" : "clases"}` : "Clases libres";
+  const parts = [plan.name.toLowerCase().includes(credits.toLowerCase()) ? null : credits, plan.description || null];
+  return parts.filter(Boolean).join(" · ");
+}
+
+/** Información del estudio debajo de las clases: cómo funciona, abonos y sucursales. */
+function renderGymInfo(settings) {
+  const box = document.getElementById("gym-info");
+  if (!box) return;
+  const hours = Number(settings.cancel_without_penalty_hours || 0);
+  const perks = [
+    ["👀", "Lugares libres a la vista"],
+    ["⏳", "Lista de espera automática"],
+    ["↩️", hours ? `Cancelás hasta ${hours} h antes sin perder la clase` : "Cancelás desde la app"],
+  ];
+  const plans = settings.membership_types || [];
+  const branches = (settings.branches || []).filter((b) => b.name);
+  box.innerHTML = `
+    <div class="perks">${perks.map(([icon, text]) => `<div class="perk"><span aria-hidden="true">${icon}</span>${escapeHtml(text)}</div>`).join("")}</div>
+    ${plans.length ? `
+      <h2 class="info-title">Abonos</h2>
+      <div class="plans">${plans.map((plan) => `
+        <div class="plan${plan.popular ? " popular" : ""}">
+          ${plan.popular ? '<span class="plan-badge">El más elegido</span>' : ""}
+          <div class="plan-name">${escapeHtml(plan.name)}</div>
+          <div class="plan-price">${escapeHtml(formatMoney(plan.price))}<small> / ${escapeHtml(durationText(plan.duration_unit, plan.duration_count))}</small></div>
+          ${planDetail(plan) ? `<div class="plan-detail">${escapeHtml(planDetail(plan))}</div>` : ""}
+        </div>`).join("")}</div>` : ""}
+    ${branches.length ? `
+      <h2 class="info-title">${branches.length > 1 ? "Sucursales" : "Dónde estamos"}</h2>
+      <div class="branches">${branches.map((branch) => `
+        <a class="branch" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${branch.address || branch.name} ${settings.gym_name || ""}`)}">
+          <strong>${escapeHtml(branch.name)}</strong>
+          <span>${escapeHtml(branch.address || "Ver en el mapa")}</span>
+        </a>`).join("")}</div>` : ""}`;
 }
 
 function normalizeClassType(value) {
@@ -512,6 +576,10 @@ function toggleReservationView(view) {
   }
   if (classesFilters) {
     classesFilters.style.display = showClasses ? "grid" : "none";
+  }
+  const gymInfo = document.getElementById("gym-info");
+  if (gymInfo) {
+    gymInfo.style.display = showClasses ? "block" : "none";
   }
 
   if (showClasses) {
@@ -1174,6 +1242,7 @@ async function loadGymData() {
       document.getElementById("gym-logo").style.display = "block";
     }
 
+    renderGymInfo(settings);
     classesData = await fetchClasses(subdomain);
     populateClassTypeOptions();
     populateBranchOptions();
@@ -1184,7 +1253,17 @@ async function loadGymData() {
   }
 }
 
+function bindClassButtons() {
+  document.getElementById("classes-container")?.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest(".btn-reserve") : null;
+    if (!button) return;
+    const d = button.dataset;
+    openModal(d.type, d.date, d.time, d.instructor, Number(d.available), d.session ? Number(d.session) : null);
+  });
+}
+
 function init() {
+  bindClassButtons();
   window.openModal = openModal;
   window.closeModal = closeModal;
   window.submitBooking = submitBooking;

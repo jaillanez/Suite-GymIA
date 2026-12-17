@@ -34,6 +34,7 @@ from auth_rules import (
 )
 from brand import ASSISTANT_NAME, BRAND_NAME
 import assistant as assistant_rules
+import overview as overview_rules
 from pwa import build_web_manifest
 from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
@@ -2984,6 +2985,8 @@ def get_all_users():
     users = user_query.all()
     refresh_class_credits(users)
     db.session.commit()
+    today = local_now().date()
+    unlimited = {u.id: user_has_unlimited_classes(u, today) for u in users if u.role == 'cliente'}
 
     gyms_by_id = {gym.id: gym for gym in GymSettings.query.all()}
     branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
@@ -3004,6 +3007,11 @@ def get_all_users():
             'class_credits_total': int(u.class_credits_total or u.class_credits or 0),
             'class_credits_from': u.class_credits_from.isoformat() if u.class_credits_from else None,
             'class_credits_until': u.class_credits_until.isoformat() if u.class_credits_until else None,
+            'plan_end_date': u.plan_end_date.isoformat() if u.plan_end_date else None,
+            'classes_unlimited': unlimited.get(u.id, False),
+            'status': overview_rules.member_status({
+                'plan_status': u.plan_status, 'plan_end_date': u.plan_end_date, 'class_credits': u.class_credits,
+                'unlimited': unlimited.get(u.id, False)}, today) if u.role == 'cliente' else None,
             'role': u.role,
             'gym_settings_id': u.gym_settings_id,
             'gym_name': gyms_by_id[u.gym_settings_id].gym_name if u.gym_settings_id in gyms_by_id else None,
@@ -4829,6 +4837,77 @@ def get_admin_dashboard():
     })
 
 
+@app.route('/api/v1/admin/overview', methods=['GET'])
+@jwt_required()
+def get_admin_overview():
+    """Resumen del estudio: ocupación de los próximos 7 días, clases de hoy, ingresos del mes y alumnos."""
+    user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(user)
+    materialize_recurring_class_sessions(gym_settings.id, 84)
+    now = local_now()
+    today = now.date()
+    start = datetime.combine(today, datetime.min.time())
+
+    sessions = ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym_settings.id,
+        ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= start,
+        ClassSession.starts_at < start + timedelta(days=7),
+    ).order_by(ClassSession.starts_at, ClassSession.id).all()
+    sessions = [s for s in sessions if staff_sees_branch(user, gym_settings, s.branch_id)]
+    ids = [s.id for s in sessions]
+    booked = {}
+    for model in (ClassBooking, PublicClassBooking):
+        rows = (db.session.query(model.session_id, db.func.count(model.id))
+                .filter(model.session_id.in_(ids), model.status == 'confirmed').group_by(model.session_id).all()) if ids else []
+        for session_id, count in rows:
+            booked[session_id] = booked.get(session_id, 0) + count
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym_settings.id)}
+    items = [{'day': s.starts_at.date(), 'capacity': s.capacity, 'booked': booked.get(s.id, 0),
+              'branch': branch_names.get(s.branch_id), 'class_type': s.class_type} for s in sessions]
+    week = overview_rules.occupancy_by_day(items, today)
+    week_capacity = sum(d['capacity'] for d in week)
+    week_booked = sum(d['booked'] for d in week)
+    today_sessions = [{
+        'id': s.id, 'time': s.starts_at.strftime('%H:%M'), 'class_type': s.class_type, 'instructor': s.instructor,
+        'branch_name': branch_names.get(s.branch_id), 'capacity': s.capacity, 'booked': booked.get(s.id, 0),
+        'started': s.starts_at <= now,
+    } for s in sessions if s.starts_at.date() == today]
+
+    member_query = User.query.filter(User.gym_settings_id == gym_settings.id, User.role == 'cliente')
+    limit = staff_branch_id(user, gym_settings)
+    if limit:
+        member_query = member_query.filter(db.or_(User.branch_id == limit, User.branch_id.is_(None)))
+    counts = {'al_dia': 0, 'por_renovar': 0, 'sin_clases': 0, 'sin_abono': 0}
+    for member in member_query.all():
+        counts[overview_rules.member_status({
+            'plan_status': member.plan_status, 'plan_end_date': member.plan_end_date,
+            'class_credits': member.class_credits, 'unlimited': user_has_unlimited_classes(member, today)}, today)] += 1
+
+    income = None
+    if user.role == 'admin':
+        # Cobros e ingresos del mes, sin anulados (egresos aparte en Caja).
+        month_start = today.replace(day=1)
+        income = money(db.session.query(db.func.coalesce(db.func.sum(Payment.amount), 0)).filter(
+            Payment.gym_settings_id == gym_settings.id, Payment.voided_at.is_(None),
+            Payment.kind.in_(('payment', 'income')), Payment.paid_on >= month_start, Payment.paid_on <= today).scalar())
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'today': today.isoformat(),
+        'week': {'capacity': week_capacity, 'booked': week_booked,
+                 'percent': overview_rules.percent(week_booked, week_capacity), 'days': week},
+        'by_branch': overview_rules.occupancy_by_group(items, 'branch') if len(branch_names) > 1 else [],
+        'by_class_type': overview_rules.occupancy_by_group(items, 'class_type'),
+        'today_sessions': today_sessions,
+        'bookings_today': sum(s['booked'] for s in today_sessions),
+        'income_month': income,
+        'members': {**counts, 'active': counts['al_dia'] + counts['por_renovar'] + counts['sin_clases']},
+    })
+
+
 @app.route('/api/admin/invoices', methods=['GET'])
 @jwt_required()
 def get_all_invoices():
@@ -5916,8 +5995,27 @@ def get_public_gym_settings(subdomain):
         'email': settings.email or '',
         'logo_url': settings.logo_url or '',
         'primary_color': settings.primary_color or '#1a5f66',
-        'secondary_color': settings.secondary_color or '#e68a00'
+        'secondary_color': settings.secondary_color or '#e68a00',
+        'cancel_without_penalty_hours': max(int(settings.cancel_without_penalty_hours or 0), 0),
+        'branches': [{'name': b.name, 'address': b.address or ''} for b in active_branches(settings.id)],
+        'membership_types': _public_membership_types(settings.id),
     })
+
+
+def _public_membership_types(gym_settings_id):
+    """Abonos activos para la página pública, con el más elegido marcado (sin mostrar cuántos alumnos tiene)."""
+    types = (MembershipType.query.filter_by(gym_settings_id=gym_settings_id, is_active=True)
+             .order_by(MembershipType.price.asc(), MembershipType.name.asc()).all())
+    counts = dict(db.session.query(User.membership_type_id, db.func.count(User.id))
+                  .filter(User.gym_settings_id == gym_settings_id, User.membership_type_id.in_([t.id for t in types]),
+                          User.plan_status == 'active')
+                  .group_by(User.membership_type_id).all()) if types else {}
+    popular = max(counts, key=counts.get) if counts else None
+    return [{
+        'name': t.name, 'description': t.description or '', 'price': float(t.price or 0),
+        'duration_unit': t.duration_unit, 'duration_count': t.duration_count, 'class_credits': t.class_credits,
+        'popular': t.id == popular,
+    } for t in types]
 
 
 @app.route('/api/gym/public/<subdomain>/manifest.webmanifest', methods=['GET'])

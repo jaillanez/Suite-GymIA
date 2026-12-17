@@ -115,6 +115,25 @@
         .spots { font-size: 12px; color: var(--text-muted); }
         .spots.available { color: var(--success); font-weight: 600; }
         .spots.low { color: #f87171; font-weight: 600; }
+        .spots.full { color: #2f3b3c; font-weight: 600; }
+        .seat-bar { display: flex; gap: 3px; max-width: 220px; margin: 6px 0 4px; }
+        .seat-bar span { flex: 1; height: 5px; border-radius: 3px; }
+        #gym-info { margin-top: 28px; }
+        .perks { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+        .perk { display: flex; gap: 10px; align-items: center; padding: 12px 14px; background: #fff; border: 1px solid var(--border); border-radius: 12px; font-size: 13px; font-weight: 600; }
+        .info-title { font-size: 20px; font-weight: 800; margin: 26px 0 12px; }
+        .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+        .plan { position: relative; padding: 18px 16px; background: #fff; border: 1px solid var(--border); border-radius: 14px; }
+        .plan.popular { border: 2px solid var(--secondary); }
+        .plan-badge { position: absolute; top: -10px; left: 50%; transform: translateX(-50%); background: var(--secondary); color: #fff; font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 10px; border-radius: 20px; white-space: nowrap; }
+        .plan-name { font-size: 14px; color: var(--text-muted); font-weight: 600; }
+        .plan-price { font-size: 26px; font-weight: 800; margin: 4px 0; }
+        .plan-price small { font-size: 13px; font-weight: 500; color: var(--text-muted); }
+        .plan-detail { font-size: 13px; color: var(--text-muted); }
+        .branches { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+        .branch { display: grid; gap: 4px; padding: 14px 16px; background: #fff; border: 1px solid var(--border); border-radius: 14px; color: inherit; text-decoration: none; }
+        .branch:hover { border-color: var(--primary); }
+        .branch span { font-size: 13px; color: var(--text-muted); }
         .btn-reserve { background: var(--primary); color: #fff; border: none; padding: 10px 20px; border-radius: 10px; font-weight: 600; cursor: pointer; font-size: 14px; transition: background 0.2s ease, transform 0.2s ease; }
         .btn-reserve:hover { background: var(--secondary); transform: translateY(-1px); }
         .btn-reserve.waitlist { background: #e67e22; border: none; color: #ffffff; }
@@ -232,6 +251,7 @@
                 <div id="classes-container">
                     <p style="text-align:center; color:var(--text-muted); padding:40px;">Cargando clases...</p>
                 </div>
+                <div id="gym-info"></div>
                 <div id="reservation-feature-panel" class="feature-panel"></div>
             </section>
         </div>

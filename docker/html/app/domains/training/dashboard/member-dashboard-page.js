@@ -7,6 +7,7 @@ import { createAdminPanelsHandlers } from '../../admin/management/admin-panels.j
 import { createClassBookingsHandlers } from '../../admin/management/class-bookings.js';
 import { createCashHandlers } from '../../admin/management/cash.js';
 import { createAssistantChatHandlers } from '../../admin/management/assistant-chat.js';
+import { createOverviewHandlers } from '../../admin/management/overview-page.js';
 import { createStaffHandlers } from '../../admin/management/staff.js';
 import { createMembershipTypesHandlers } from '../../admin/management/membership-types.js';
 import { createTrainingSectionHandlers } from '../member/training-sections.js';
@@ -30,7 +31,6 @@ export function initMemberDashboardPage({ eventBus }) {
     const { loadGymSidebarConfig } = createGymSidebarHandlers({ apiCall });
     const { sendToGymIA, sendQuickToGymIA, initGymIAChat } = createGymiaChatHandlers({ apiBasePath: API_URL, eventBus });
     const {
-        loadAdminDashboard,
         loadAdminUsers,
         loadAdminInvoices,
         loadAdminSchedules,
@@ -38,6 +38,7 @@ export function initMemberDashboardPage({ eventBus }) {
     const { loadAdminBookings } = createClassBookingsHandlers({ apiCall });
     const { loadAdminCash } = createCashHandlers({ apiCall });
     const { loadAdminAssistant } = createAssistantChatHandlers({ apiCall });
+    const { loadAdminDashboard } = createOverviewHandlers({ apiCall, navigate: navigateTo });
     const { loadAdminStaff } = createStaffHandlers({ apiCall });
     const { loadMembershipTypes } = createMembershipTypesHandlers({ apiCall });
 
@@ -168,7 +169,7 @@ export function initMemberDashboardPage({ eventBus }) {
         banner.id = 'setup-banner';
         banner.setAttribute('role', 'status');
         banner.style.cssText = 'margin:20px 32px 0; padding:14px 18px; border-radius:12px; background:#fff4e0; border:1px solid #f0c27a; color:#5a3b00; font-size:14px; line-height:1.5;';
-        banner.innerHTML = '<strong>Primero creá tu gimnasio.</strong> Completá el nombre y la dirección de la página de reservas, y tocá «Guardar configuración». Después se habilitan Clientes, Turnos, Caja y el resto del panel.';
+        banner.innerHTML = '<strong>Primero creá tu gimnasio.</strong> Completá el nombre y la dirección de la página de reservas, y tocá «Guardar configuración». Después se habilitan Alumnos, Turnos, Caja y el resto del panel.';
         document.getElementById('main-content')?.before(banner);
     }
 
