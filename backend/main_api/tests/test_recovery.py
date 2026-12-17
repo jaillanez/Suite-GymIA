@@ -80,5 +80,20 @@ class MessageTests(unittest.TestCase):
         self.assertIn('mañana a las 09:00 en LG', text)
 
 
+class LastPaidClassTests(unittest.TestCase):
+    def test_last_credit_spent(self):
+        self.assertTrue(recovery.is_last_paid_class('current', 0, False, []))
+
+    def test_credits_remaining_or_free_booking(self):
+        self.assertFalse(recovery.is_last_paid_class('current', 2, False, []))
+        self.assertFalse(recovery.is_last_paid_class(None, 0, False, []))
+        self.assertFalse(recovery.is_last_paid_class('current', 0, True, []))
+
+    def test_renewal_already_loaded(self):
+        self.assertFalse(recovery.is_last_paid_class('current', 0, False, [8]))
+        self.assertFalse(recovery.is_last_paid_class('current', 0, False, [None]))
+        self.assertTrue(recovery.is_last_paid_class('current', 0, False, [0]))
+
+
 if __name__ == '__main__':
     unittest.main()

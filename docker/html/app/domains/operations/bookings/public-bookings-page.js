@@ -354,6 +354,7 @@ function openModal(type, dateIso, time, instructor, available, sessionId = null)
   authRequired.style.display = hasSession ? "none" : "block";
   bookingSubmitForm.style.display = hasSession ? "block" : "none";
   document.getElementById("success-message").classList.remove("show");
+  document.getElementById("success-extra").innerHTML = "";
   document.getElementById("booking-modal").classList.add("active");
 
   if (hasSession) {
@@ -417,7 +418,13 @@ async function submitBooking(event) {
       document.getElementById("auth-required").style.display = "none";
       document.getElementById("booking-submit-form").style.display = "none";
       document.getElementById("success-details").textContent = result.message;
+      renderBookingExtra(result);
       document.getElementById("success-message").classList.add("show");
+      // Si ya le avisamos acá que fue su última clase paga, no se repite el aviso arriba de las clases.
+      ensureCurrentUser(true).then((fresh) => {
+        if (result.last_paid_class && fresh) localStorage.setItem(noClassesKey(fresh), "1");
+        return updateSessionPanel();
+      }).catch(() => {});
       sessionStorage.removeItem(PENDING_BOOKING_KEY);
       return;
     }
@@ -426,6 +433,28 @@ async function submitBooking(event) {
   } catch (_error) {
     alert("Error de conexión");
   }
+}
+
+/** Debajo de «¡Reserva confirmada!»: cuántas clases le quedan y, si fue la última paga, que renueve. */
+function renderBookingExtra(result) {
+  const box = document.getElementById("success-extra");
+  if (!box) return;
+  if (result.last_paid_class) {
+    box.innerHTML = `<div class="last-class-note">
+        <strong>Esta fue la última clase paga de tu abono.</strong><br>
+        Para seguir reservando, renovalo desde «Mi cuenta».
+        <br><button type="button" data-open-account>Ver mi cuenta</button>
+      </div>`;
+    box.querySelector("[data-open-account]").addEventListener("click", () => {
+      closeModal();
+      openReservationFeature("cuenta");
+    });
+    return;
+  }
+  const left = result.credits_left;
+  box.innerHTML = result.booking?.status === "confirmed" && left != null
+    ? `<p class="feature-note" style="margin-top:8px;">Te ${left === 1 ? "queda 1 clase" : `quedan ${Number(left)} clases`} en tu abono.</p>`
+    : "";
 }
 
 function getRedirectTarget() {
@@ -545,6 +574,11 @@ async function updateSessionPanel() {
 
 const PUSH_DISMISS_KEY = "gymia_push_card_dismissed";
 
+/** El aviso «ya usaste todas tus clases» se muestra una vez por abono. */
+function noClassesKey(user) {
+  return `gymia_no_classes_seen:${user.class_credits_until || user.plan_end_date || ""}`;
+}
+
 /** Avisos arriba de las clases: clases por usar antes de que venzan y activar las notificaciones. */
 async function renderMemberNudges(user) {
   const box = document.getElementById("member-nudges");
@@ -565,16 +599,23 @@ async function renderMemberNudges(user) {
       </div>`);
   }
 
+  const seenKey = noClassesKey(user);
+  if (!user.classes_unlimited && user.plan_status === "active" && Number(user.class_credits ?? 0) <= 0
+      && Number(user.class_credits_total ?? 0) > 0 && localStorage.getItem(seenKey) !== "1") {
+    parts.push(`
+      <div class="nudge warn" data-key="${escapeHtml(seenKey)}">
+        <p><strong>Ya usaste todas las clases de tu abono</strong>
+        Para seguir reservando, renovalo desde «Mi cuenta».</p>
+        <button type="button" data-nudge="account">Ver mi cuenta</button>
+        <button type="button" class="link" data-nudge="dismiss-classes">Entendido</button>
+      </div>`);
+  }
+
   const support = pushSupport();
   const dismissed = localStorage.getItem(PUSH_DISMISS_KEY) === "1";
-  if (!dismissed && support !== "unsupported" && support !== "denied" && !(await pushEnabled().catch(() => false))) {
-    parts.push(support === "ios-install"
-      ? `<div class="nudge">
-          <p><strong>🔔 Recibí avisos de lugares libres</strong>
-          En iPhone, primero agregá esta página a tu inicio: tocá Compartir y «Agregar a inicio». Después abrila desde ahí y activá los avisos.</p>
-          <button type="button" class="link" data-nudge="dismiss">Ahora no</button>
-        </div>`
-      : `<div class="nudge">
+  // En iPhone sin la app agregada a inicio no hay avisos; por ahora no se pide instalar nada.
+  if (!dismissed && support === "ok" && !(await pushEnabled().catch(() => false))) {
+    parts.push(`<div class="nudge">
           <p><strong>🔔 Activá los avisos</strong>
           Te avisamos al celular si se libera un lugar, si entrás desde la lista de espera o si te quedan clases por usar.</p>
           <button type="button" data-nudge="enable">Activar</button>
@@ -591,6 +632,16 @@ async function renderMemberNudges(user) {
     card.innerHTML = ok
       ? "<p><strong>✓ Avisos activados</strong>Te vamos a avisar cuando se libere un lugar.</p>"
       : "<p><strong>No se pudieron activar</strong>Revisá que el navegador tenga permitido mostrar notificaciones para esta página.</p>";
+  });
+  const seenNoClasses = (event) => {
+    const card = event.currentTarget.closest(".nudge");
+    localStorage.setItem(card.dataset.key, "1");
+    card.remove();
+  };
+  box.querySelector('[data-nudge="dismiss-classes"]')?.addEventListener("click", seenNoClasses);
+  box.querySelector('[data-nudge="account"]')?.addEventListener("click", (event) => {
+    seenNoClasses(event);
+    openReservationFeature("cuenta");
   });
   box.querySelector('[data-nudge="dismiss"]')?.addEventListener("click", (event) => {
     localStorage.setItem(PUSH_DISMISS_KEY, "1");
@@ -1237,19 +1288,76 @@ async function renderChatFeature() {
   startSupportPolling(messages, message);
 }
 
-function renderFacturacionFeature() {
-  renderFeaturePanel(`
-    <h3>Facturación</h3>
-    <p class="feature-note">Vista embebida de facturación de la plataforma principal.</p>
-    <div style="border:1px solid var(--border); border-radius:12px; overflow:hidden; background:var(--card); min-height:640px;">
-      <iframe
-        src="/facturacion.html"
-        title="Facturación"
-        style="width:100%; height:72vh; min-height:640px; border:none; background:transparent;"
-        loading="lazy"
-      ></iframe>
-    </div>
-  `);
+const PAYMENT_METHODS = { efectivo: "Efectivo", billetera: "Billetera virtual", banco: "Transferencia" };
+
+function shortDate(iso) {
+  return iso ? iso.split("-").reverse().join("/") : "-";
+}
+
+/** «Mi cuenta»: abono, clases pagas que quedan, lo que falta pagar, pagos y pedido de renovación. */
+async function renderCuentaFeature() {
+  renderFeaturePanel('<h3>Mi cuenta</h3><p class="feature-note">Cargando...</p>');
+  let account;
+  try {
+    account = await apiCall("/me/account");
+  } catch (_error) {
+    renderFeaturePanel('<h3>Mi cuenta</h3><p class="feature-note">No se pudo cargar tu cuenta. Probá de nuevo en un rato.</p>');
+    return;
+  }
+  const { plan, current, upcoming = [], payments = [], plans = [], gym = {} } = account;
+  const left = plan.credits_left;
+  const noClasses = !plan.unlimited && plan.name && Number(left) <= 0;
+  const balance = current?.balance || 0;
+
+  const stats = plan.name ? `
+    <div class="account-grid">
+      <div class="account-stat"><span>Abono</span><strong style="font-size:18px;">${escapeHtml(plan.name)}</strong>
+        <small>${plan.active ? `Vence el ${escapeHtml(shortDate(plan.ends_on))}` : "Vencido"}</small></div>
+      <div class="account-stat${noClasses ? " warn" : ""}"><span>Clases pagas que te quedan</span>
+        <strong>${plan.unlimited ? "Libre" : `${Number(left)} de ${Number(plan.credits_total)}`}</strong>
+        <small>${plan.unlimited ? "Reservá las que quieras" : `Para usar hasta el ${escapeHtml(shortDate(plan.credits_until))}`}</small></div>
+      ${current ? `<div class="account-stat${balance > 0 ? " warn" : ""}"><span>Saldo del abono</span>
+        <strong>${balance > 0 ? escapeHtml(formatMoney(balance)) : "Al día"}</strong>
+        <small>Pagaste ${escapeHtml(formatMoney(current.paid))} de ${escapeHtml(formatMoney(current.price))}</small></div>` : ""}
+    </div>` : '<p class="feature-note">Todavía no tenés un abono cargado. Elegí uno abajo y pedilo al estudio.</p>';
+
+  const upcomingHtml = upcoming.length ? `
+    <div class="account-section"><h4>Renovación ya cargada</h4><ul class="account-list">${upcoming.map((c) => `
+      <li><span>${escapeHtml(c.name)} · desde el ${escapeHtml(shortDate(c.starts_on))}</span>
+      <strong>${c.balance > 0 ? `Falta ${escapeHtml(formatMoney(c.balance))}` : "Pagado"}</strong></li>`).join("")}</ul></div>` : "";
+
+  const suggested = plans.find((p) => p.name === plan.name) || plans.find((p) => p.popular) || plans[0];
+  const renew = plans.length && gym.whatsapp ? `
+    <div class="account-section">
+      <h4>${noClasses || !plan.active ? "Renová tu abono" : "Renovar o cambiar de abono"}</h4>
+      <p class="feature-note">Elegí el abono y mandale el pedido al estudio por WhatsApp: te responden con el link o los datos para pagar.</p>
+      <div class="account-renew">
+        <select id="account-plan">${plans.map((p, i) => `
+          <option value="${i}"${p === suggested ? " selected" : ""}>${escapeHtml(p.name)} · ${escapeHtml(formatMoney(p.price))}</option>`).join("")}</select>
+        <a id="account-renew-link" target="_blank" rel="noopener">Pedir link de pago</a>
+      </div>
+    </div>` : "";
+
+  const paymentsHtml = `
+    <div class="account-section"><h4>Mis pagos</h4>${payments.length ? `<ul class="account-list">${payments.map((p) => `
+      <li><span>${escapeHtml(shortDate(p.paid_on))} · ${escapeHtml(p.description || PAYMENT_METHODS[p.method] || p.method)}</span>
+      <strong>${escapeHtml(formatMoney(p.amount))}</strong></li>`).join("")}</ul>` : '<p class="feature-note">Todavía no hay pagos registrados.</p>'}</div>`;
+
+  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${paymentsHtml}`);
+
+  const select = document.getElementById("account-plan");
+  const link = document.getElementById("account-renew-link");
+  if (select && link) {
+    const user = currentUser || {};
+    const update = () => {
+      const chosen = plans[Number(select.value)];
+      const who = [user.name, user.last_name].filter(Boolean).join(" ");
+      const text = `¡Hola ${gym.name}! Soy ${who}. Quiero ${plan.name ? "renovar" : "contratar"} el abono «${chosen.name}» (${formatMoney(chosen.price)}). ¿Me pasan el link de pago?`;
+      link.href = `https://wa.me/${encodeURIComponent(gym.whatsapp)}?text=${encodeURIComponent(text)}`;
+    };
+    select.addEventListener("change", update);
+    update();
+  }
 }
 
 async function openReservationFeature(feature, triggerButton) {
@@ -1283,8 +1391,8 @@ async function openReservationFeature(feature, triggerButton) {
     await renderPerfilFeature();
     return;
   }
-  if (feature === "facturacion") {
-    renderFacturacionFeature();
+  if (feature === "cuenta") {
+    await renderCuentaFeature();
     return;
   }
   await renderTurnosFeature();
@@ -1364,8 +1472,6 @@ async function loadGymData() {
         subdomain: settings.gym_subdomain,
         gymName: settings.gym_name,
         themeColor: settings.primary_color,
-        installButton: document.getElementById("install-app-action"),
-        iosHint: document.getElementById("ios-install-hint"),
       });
     }
 

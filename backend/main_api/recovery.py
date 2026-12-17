@@ -112,3 +112,15 @@ def whatsapp_offer_text(name, class_type, starts_at, today, gym_name, branch_nam
     hello = f'¡Hola {first}!' if first else '¡Hola!'
     return (f'{hello} Se liberó un lugar en {_place(class_type, branch_name)} {when_label(starts_at, today)} '
             f'en {gym_name}. ¿Querés que te anote? Respondé este mensaje y te lo guardo 😊')
+
+
+def is_last_paid_class(credit_source, credits_left, unlimited, upcoming_credits):
+    """True si la reserva gastó la última clase paga: no queda nada en el abono ni en una renovación ya cargada.
+
+    `upcoming_credits` son las clases de renovaciones que todavía no empezaron (None = renovación libre).
+    """
+    if not credit_source or unlimited:
+        return False
+    if any(c is None or c > 0 for c in upcoming_credits):
+        return False
+    return int(credits_left or 0) <= 0

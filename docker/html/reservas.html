@@ -129,6 +129,22 @@
         .nudge p { margin: 0; font-size: 14px; line-height: 1.45; flex: 1 1 220px; }
         .nudge p strong { display: block; font-size: 15px; }
         .nudge button { padding: 9px 14px; border-radius: 10px; border: none; background: var(--primary); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+        .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+        .account-stat { background: var(--bg); border-radius: 14px; padding: 14px; }
+        .account-stat span { display: block; font-size: 12px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; letter-spacing: .03em; }
+        .account-stat strong { display: block; font-size: 22px; margin-top: 4px; color: var(--text); }
+        .account-stat small { color: var(--text-muted); font-size: 13px; }
+        .account-stat.warn { background: #fff7ea; }
+        .account-section { margin-top: 18px; }
+        .account-section h4 { font-size: 16px; margin-bottom: 10px; }
+        .account-renew { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+        .account-renew select { flex: 1 1 220px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font: inherit; }
+        .account-renew a { padding: 12px 16px; border-radius: 10px; background: #25d366; color: #fff; font-weight: 700; text-decoration: none; }
+        .account-list { list-style: none; padding: 0; margin: 0; }
+        .account-list li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+        .account-list li:last-child { border-bottom: none; }
+        .last-class-note { margin-top: 16px; padding: 14px; border-radius: 12px; background: #fff7ea; border: 1px solid #f3c77a; text-align: left; font-size: 14px; }
+        .last-class-note button { margin-top: 10px; padding: 9px 14px; border-radius: 10px; border: none; background: var(--primary); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
         .nudge button.link { background: none; color: var(--text-muted); font-weight: 600; padding: 6px; }
         .spots.full { color: #2f3b3c; font-weight: 600; }
         .seat-bar { display: flex; gap: 3px; max-width: 220px; margin: 6px 0 4px; }
@@ -229,18 +245,12 @@
                     <div class="session-plan" id="reservation-user-expiry"></div>
                 </div>
                 <div class="session-actions">
-                    <button type="button" id="install-app-action" class="btn-session install" hidden>📲 Instalar app</button>
                     <button type="button" id="reservation-login-action" class="btn-session login" onclick="loginFromReservation('login')">Iniciar sesión</button>
                     <button type="button" id="reservation-logout-action" class="btn-session logout" onclick="logoutFromReservations()">Cerrar sesión</button>
                 </div>
             </div>
         </div>
     </header>
-
-    <div class="install-hint" id="ios-install-hint" hidden>
-        <span>📲 Para tener la app en el celular: tocá <strong>Compartir</strong> y después <strong>«Agregar a inicio»</strong>.</span>
-        <button type="button" data-dismiss aria-label="Cerrar">×</button>
-    </div>
 
     <div class="container">
         <div class="content-layout guest-mode" id="reservation-content-layout">
@@ -250,7 +260,7 @@
                 <button type="button" class="quick-btn" data-feature="gymia" onclick="openReservationFeature('gymia', this)"><span class="qi" aria-hidden="true">🤖</span> <span data-brand="assistantName">Alma</span> <span class="quick-badge">IA</span></button>
                 <button type="button" class="quick-btn" data-feature="turnos" onclick="openReservationFeature('turnos', this)"><span class="qi" aria-hidden="true">📅</span> Mis turnos</button>
                 <button type="button" class="quick-btn" data-feature="perfil" onclick="openReservationFeature('perfil', this)"><span class="qi" aria-hidden="true">⚙️</span> Perfil</button>
-                <button type="button" class="quick-btn" data-feature="facturacion" onclick="openReservationFeature('facturacion', this)"><span class="qi" aria-hidden="true">💳</span> Facturación</button>
+                <button type="button" class="quick-btn" data-feature="cuenta" onclick="openReservationFeature('cuenta', this)"><span class="qi" aria-hidden="true">👤</span> Mi cuenta</button>
             </aside>
             <section>
                 <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
@@ -323,6 +333,7 @@
                 <div class="success-icon">✅</div>
                 <h3>¡Reserva Confirmada!</h3>
                 <p id="success-details">Te esperamos en la clase</p>
+                <div id="success-extra"></div>
                 <button class="btn-submit" onclick="closeModal()" style="margin-top:20px;">Reservar otra clase</button>
             </div>
         </div>

@@ -1899,6 +1899,49 @@ def get_current_user():
     })
 
 
+@app.route('/api/me/account', methods=['GET'])
+@jwt_required()
+def get_my_account():
+    """«Mi cuenta» de la alumna: abono en curso, clases pagas que le quedan, lo que debe, sus pagos y cómo renovar."""
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    credits = normalize_user_class_credits(user)
+    db.session.commit()
+    today = local_now().date()
+    unlimited = user_has_unlimited_classes(user, today)
+    current = current_contract(user)
+    upcoming = upcoming_contracts(user)
+    paid = contracts_paid([c.id for c in ([current] if current else []) + upcoming])
+
+    def contract_view(contract, credits_left):
+        return {'name': contract.name, 'starts_on': contract.starts_on.isoformat(),
+                'ends_on': contract.ends_on.isoformat(), 'credits_total': contract.credits_total,
+                'credits_left': credits_left, 'unlimited': contract.credits_total is None,
+                **contract_money(contract, paid)}
+
+    payments = (Payment.query.filter(Payment.user_id == user.id, Payment.kind == 'payment', Payment.voided_at.is_(None))
+                .order_by(Payment.paid_on.desc(), Payment.id.desc()).limit(10).all())
+    gym = db.session.get(GymSettings, user.gym_settings_id) if user.gym_settings_id else None
+    return jsonify({
+        'plan': {
+            'name': user.plan if user.membership_type_id else None,
+            'active': user.plan_status == 'active',
+            'ends_on': user.plan_end_date.isoformat() if user.plan_end_date else None,
+            'credits_left': None if unlimited else credits,
+            'credits_total': None if unlimited else int(user.class_credits_total or credits),
+            'credits_until': user.class_credits_until.isoformat() if user.class_credits_until else None,
+            'unlimited': unlimited,
+        },
+        'current': contract_view(current, None if unlimited else credits) if current else None,
+        'upcoming': [contract_view(c, c.credits_left) for c in upcoming],
+        'payments': [{'paid_on': p.paid_on.isoformat(), 'amount': money(p.amount), 'method': p.method,
+                      'description': p.description or ''} for p in payments],
+        'plans': _public_membership_types(gym.id) if gym else [],
+        'gym': {'name': gym.gym_name if gym else '', 'whatsapp': whatsapp_number(gym.phone) if gym else None},
+    })
+
+
 @app.route('/api/push/key', methods=['GET'])
 def push_public_key():
     """Clave pública para que el navegador se suscriba a las notificaciones."""
@@ -5948,10 +5991,16 @@ def book_gym_class():
         'created_at': booking.created_at.isoformat() if booking.created_at else None,
     }
     
+    unlimited = user_has_unlimited_classes(user, class_date)
     payload = {
         'success': True,
         'booking': response_booking,
-        'message': status_message
+        'message': status_message,
+        'credits_left': None if unlimited else max(int(user.class_credits or 0), 0),
+        # Para avisarle en el momento que reservó su última clase paga y que renueve.
+        'last_paid_class': booking.status == 'confirmed' and recovery_rules.is_last_paid_class(
+            booking.credit_source, user.class_credits, unlimited,
+            [c.credits_left if c.credits_total is not None else None for c in upcoming_contracts(user)]),
     }
     store_idempotent_response(idempotency_key, '/api/gym/classes/book', user_id, payload, 201)
     db.session.commit()
