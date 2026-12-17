@@ -17,7 +17,9 @@ import { BRAND } from '../core/brand.js';
 export const MENU_ENTRIES = [
   { type: 'section', label: 'Principal', roles: ['cliente', 'admin'] },
   { type: 'item', label: 'Dashboard', page: 'dashboard', icon: '🏠', roles: ['cliente'] },
-  { type: 'item', label: BRAND.assistantName, page: 'gymia', icon: '🤖', badge: 'IA', roles: ['cliente', 'admin'] },
+  { type: 'item', label: BRAND.assistantName, page: 'gymia', icon: '🤖', badge: 'IA', roles: ['cliente'] },
+  // Para el admin la misma sección muestra los pedidos de ayuda de los alumnos.
+  { type: 'item', label: 'Mensajes de alumnos', page: 'gymia', icon: '💬', roles: ['admin'] },
 
   { type: 'section', label: 'Entrenamiento', roles: ['cliente'] },
   { type: 'item', label: 'Rutinas', page: 'rutinas', icon: '🏋️', roles: ['cliente'] },
@@ -40,6 +42,7 @@ export const MENU_ENTRIES = [
   { type: 'section', label: 'Administración', roles: ['admin'] },
   { type: 'section', label: 'Recepción', roles: ['recepcion'] },
   { type: 'item', label: 'Panel Admin', page: 'admin-dashboard', icon: '📊', roles: ['admin'] },
+  { type: 'item', label: `Pedile a ${BRAND.assistantName}`, page: 'admin-assistant', icon: '✨', badge: 'IA', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Clientes', page: 'admin-users', icon: '👥', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Turnos', page: 'admin-bookings', icon: '📅', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Caja', page: 'admin-cash', icon: '💵', roles: ['admin', 'recepcion'] },

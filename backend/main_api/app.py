@@ -33,6 +33,7 @@ from auth_rules import (
     should_renew,
 )
 from brand import ASSISTANT_NAME, BRAND_NAME
+import assistant as assistant_rules
 from pwa import build_web_manifest
 from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
@@ -394,6 +395,21 @@ class Payment(db.Model):
     voided_at = db.Column(db.DateTime)
     voided_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     void_reason = db.Column(db.String(200))
+
+
+class AssistantAction(db.Model):
+    """Acción que propuso el asistente del panel y espera que la persona la confirme (o la cancele)."""
+    __tablename__ = 'assistant_actions'
+    id = db.Column(db.String(36), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False)
+    tool = db.Column(db.String(40), nullable=False)
+    summary = db.Column(db.Text, nullable=False)
+    request_json = db.Column(db.Text, nullable=False)  # {method, path, json, query}
+    status = db.Column(db.String(12), nullable=False, default='pending')  # pending|running|done|failed|cancelled
+    result = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    decided_at = db.Column(db.DateTime)
 
 
 class WhatsAppSettings(db.Model):
@@ -5441,6 +5457,385 @@ def cancel_public_gym_class_booking(booking_id):
     if not booking:
         return build_error_response('Reserva no encontrada', 404, 'not_found')
     return _cancel_own_booking(user, booking, session, 'public_class_booking_cancelled')
+
+
+# --- Asistente del panel (lenguaje natural) ---
+# El modelo solo interpreta. Todo pasa por los endpoints del panel con el token de quien pregunta, así
+# el asistente puede exactamente lo mismo que esa persona con los botones (rol, gimnasio y sucursal).
+
+def _assistant_api(method, path, json_body=None, query=None, idempotency_key=None):
+    """Llama a un endpoint propio como lo haría el panel. Devuelve (status, payload)."""
+    headers = {'Authorization': request.headers.get('Authorization', '')}
+    if idempotency_key:
+        headers['Idempotency-Key'] = idempotency_key
+    response = app.test_client().open(path, method=method, json=json_body, query_string=query, headers=headers)
+    return response.status_code, (response.get_json(silent=True) or {})
+
+
+def _assistant_error_text(payload, fallback='No se pudo completar'):
+    return payload.get('error') or payload.get('message') or fallback
+
+
+def _member_label(member):
+    name = f"{member.get('name') or ''} {member.get('last_name') or ''}".strip()
+    return f"{name} (DNI {member['dni']})" if member.get('dni') else name
+
+
+def _assistant_member(member_id):
+    if member_id is None:
+        return None, 'Falta el alumno: buscalo primero.'
+    status, payload = _assistant_api('GET', f'/api/v1/admin/members/{member_id}')
+    if status != 200:
+        return None, 'No encontré ese alumno en el estudio.'
+    return payload['member'], None
+
+
+def _assistant_session(user, session_id):
+    gym_settings = get_gym_settings_for_user(user)
+    session = db.session.get(ClassSession, session_id) if session_id is not None else None
+    if (not session or session.gym_settings_id != gym_settings.id or session.is_active is False
+            or not staff_sees_branch(user, gym_settings, session.branch_id)):
+        return None, 'No encontré esa clase: buscala con ver_clases.'
+    return session, None
+
+
+def _session_label(session):
+    branch = db.session.get(Branch, session.branch_id) if session.branch_id else None
+    extra = ', '.join(part for part in (branch.name if branch else None, session.instructor) if part)
+    label = f"{session.class_type} del {assistant_rules.format_class_time(session.starts_at)}"
+    return f"{label} ({extra})" if extra else label
+
+
+def _assistant_read(user, name, args):
+    """Ejecuta una consulta y devuelve datos compactos para el modelo."""
+    if name == 'buscar_alumnos':
+        status, payload = _assistant_api('GET', '/api/admin/users')
+        if status != 200:
+            return {'error': _assistant_error_text(payload)}
+        members = [u for u in payload.get('users', []) if u.get('role') == 'cliente']
+        found = assistant_rules.search_members(str(args.get('texto') or ''), members)
+        return {'alumnos': [{
+            'id': m['id'], 'nombre': f"{m['name']} {m.get('last_name') or ''}".strip(), 'dni': m.get('dni'),
+            'telefono': m.get('phone'), 'sucursal': m.get('branch_name'), 'abono': m.get('plan'),
+            'estado': m.get('plan_status'), 'clases_restantes': m.get('class_credits'),
+            'vence': m.get('class_credits_until'),
+        } for m in found], 'total_encontrados': len(found)}
+
+    if name == 'ver_alumno':
+        member, error = _assistant_member(assistant_rules.int_arg(args, 'alumno_id'))
+        if error:
+            return {'error': error}
+        keep = ('id', 'name', 'last_name', 'dni', 'phone', 'email', 'branch_id', 'plan', 'plan_status',
+                'plan_end_date', 'class_credits', 'class_credits_total', 'classes_unlimited',
+                'medical_certificate_status', 'notes', 'current_contract', 'upcoming_contracts')
+        data = {key: member.get(key) for key in keep}
+        data['ultimos_cobros'] = [{k: p.get(k) for k in ('amount', 'method', 'paid_on', 'description',
+                                                          'contract_name', 'voided')}
+                                  for p in member.get('payments', [])[:5]]
+        return data
+
+    if name == 'listar_abonos':
+        status, payload = _assistant_api('GET', '/api/v1/admin/membership-types')
+        if status != 200:
+            return {'error': _assistant_error_text(payload)}
+        return {'abonos': [{k: t.get(k) for k in ('id', 'name', 'price', 'class_credits', 'duration_unit',
+                                                   'duration_count', 'is_active')}
+                           for t in payload.get('membership_types', [])]}
+
+    if name == 'ver_clases':
+        status, payload = _assistant_api('GET', '/api/v1/admin/class-sessions', query={'date': args.get('fecha')})
+        if status != 200:
+            return {'error': _assistant_error_text(payload)}
+        branch_filter = assistant_rules.normalize(args.get('sucursal'))
+        sessions = []
+        for item in payload.get('sessions', []):
+            if branch_filter and branch_filter not in assistant_rules.normalize(item.get('branch_name')):
+                continue
+            sessions.append({
+                'id': item['id'], 'hora': item['starts_at'][11:16], 'clase': item['class_type'],
+                'sucursal': item.get('branch_name'), 'profesor': item.get('instructor'),
+                'cupo': item['capacity'], 'libres': max(item['capacity'] - len(item['bookings']), 0),
+                'anotados': [b['name'] for b in item['bookings']],
+                'lista_de_espera': [b['name'] for b in item['waitlist']], 'ya_empezo': item['started'],
+            })
+        return {'fecha': payload.get('date'), 'clases': sessions}
+
+    if name == 'ver_caja':
+        status, payload = _assistant_api('GET', '/api/v1/admin/cash', query={'date': args.get('fecha')})
+        if status != 200:
+            return {'error': _assistant_error_text(payload)}
+        return {'fecha': payload.get('date'), 'resumen': payload.get('summary'),
+                'cerrada': bool(payload.get('closure')),
+                'movimientos': [{k: m.get(k) for k in ('kind', 'method', 'amount', 'member_name', 'description',
+                                                        'contract_name', 'voided')}
+                                for m in payload.get('movements', [])]}
+
+    if name == 'ver_vencimientos':
+        days = assistant_rules.int_arg(args, 'dias')
+        status, payload = _assistant_api('GET', '/api/v1/admin/members/expiring',
+                                         query={'days': 7 if days is None else days})
+        if status != 200:
+            return {'error': _assistant_error_text(payload)}
+        return {'hoy': payload.get('today'), 'alumnos': [{
+            'id': m['id'], 'nombre': f"{m['name']} {m.get('last_name') or ''}".strip(), 'telefono': m.get('phone'),
+            'abono': m.get('plan'), 'vence': m.get('plan_end_date'), 'dias': m.get('days_left'),
+            'saldo': m.get('balance'), 'sucursal': m.get('branch_name'),
+        } for m in payload.get('members', [])]}
+
+    return {'error': 'Herramienta desconocida'}
+
+
+def _assistant_prepare(user, name, args):
+    """Valida una acción y arma (resumen, pedido al endpoint) sin ejecutarla. Devuelve (None, None, error) si no se puede."""
+    today = local_now().date()
+    int_arg = assistant_rules.int_arg
+
+    if name == 'alta_alumno':
+        fields = {'name': args.get('nombre'), 'last_name': args.get('apellido'), 'dni': args.get('dni'),
+                  'phone': args.get('telefono'), 'email': args.get('email')}
+        fields = {k: (str(v).strip() if v is not None else None) for k, v in fields.items()}
+        fields = {k: v for k, v in fields.items() if v}
+        profile, errors = validate_member_update(fields)
+        gym_settings = get_gym_settings_for_user(user)
+        branch_id = int_arg(args, 'sucursal_id') or staff_branch_id(user, gym_settings)
+        resolved, branch_error = resolve_branch_id(gym_settings.id, branch_id)
+        if branch_error:
+            errors['branch_id'] = branch_error + ' (preguntá en qué sucursal entrena)'
+        if profile.get('dni') and User.query.filter_by(gym_settings_id=gym_settings.id, dni=profile['dni']).first():
+            errors['dni'] = 'Ya hay un alumno con ese DNI: buscalo en vez de darlo de alta.'
+        if errors:
+            return None, None, ' '.join(errors.values())
+        branch = db.session.get(Branch, resolved) if resolved else None
+        details = [f"DNI {profile['dni']}" if profile.get('dni') else None,
+                   f"tel. {profile['phone']}" if profile.get('phone') else None,
+                   profile.get('email'), f"sucursal {branch.name}" if branch else None]
+        summary = f"Dar de alta a {profile['name']} {profile.get('last_name') or ''}".strip()
+        detail_text = ', '.join(d for d in details if d)
+        summary += f" ({detail_text})" if detail_text else ''
+        body = {**{k: v for k, v in profile.items() if v}, 'branch_id': resolved}
+        return summary, {'method': 'POST', 'path': '/api/v1/admin/users', 'json': body}, None
+
+    member, error = _assistant_member(int_arg(args, 'alumno_id'))
+    if error:
+        return None, None, error
+    who = _member_label(member)
+
+    if name == 'registrar_cobro':
+        values, errors = validate_payment({'kind': 'payment', 'method': args.get('medio'),
+                                           'amount': args.get('monto'), 'description': args.get('concepto')}, today)
+        if errors:
+            return None, None, ' '.join(errors.values())
+        contracts = ([member['current_contract']] if member.get('current_contract') else []) + member.get('upcoming_contracts', [])
+        contract_id = int_arg(args, 'contrato_id')
+        contract = next((c for c in contracts if c['id'] == contract_id), None)
+        if contract_id is not None and not contract:
+            return None, None, 'Ese abono no es del alumno: revisá la ficha con ver_alumno.'
+        if not contract and not values['description'] and contracts:
+            contract = contracts[0]  # Sin concepto, lo que se paga es el abono vigente.
+        if not contract and not values['description']:
+            return None, None, 'El alumno no tiene abono: preguntá qué paga (concepto) o asignale un abono con el cobro.'
+        what = f"abono {contract['name']}" if contract else values['description']
+        summary = (f"Registrar un cobro de {assistant_rules.format_money(values['amount'])} en "
+                   f"{assistant_rules.METHOD_LABELS[values['method']]} a {who}, por {what}")
+        if contract and contract.get('balance') is not None:
+            summary += f" (saldo antes del cobro: {assistant_rules.format_money(contract['balance'])})"
+        body = {'kind': 'payment', 'member_id': member['id'], 'amount': str(values['amount']),
+                'method': values['method'], 'description': values['description'],
+                'contract_id': contract['id'] if contract else None}
+        return summary, {'method': 'POST', 'path': '/api/v1/admin/payments', 'json': body}, None
+
+    if name == 'asignar_abono':
+        membership_type = db.session.get(MembershipType, int_arg(args, 'abono_id') or 0)
+        if not membership_type or membership_type.gym_settings_id != get_gym_settings_for_user(user).id:
+            return None, None, 'No encontré ese abono: usá listar_abonos.'
+        if not membership_type.is_active:
+            return None, None, 'Ese abono está desactivado.'
+        start, start_error = parse_start_date(args.get('fecha_inicio'), today)
+        if start_error:
+            return None, None, start_error
+        end = period_end(start, membership_type.duration_unit, membership_type.duration_count)
+        body = {'membership_type_id': membership_type.id, 'start_date': start.isoformat()}
+        summary = (f"Asignar el abono {membership_type.name} ({assistant_rules.format_money(membership_type.price)}) "
+                   f"a {who}, del {assistant_rules.format_day(start)} al {assistant_rules.format_day(end)}")
+        if args.get('cobro_monto') not in (None, '', 0):
+            values, errors = validate_payment({'kind': 'payment', 'method': args.get('cobro_medio'),
+                                               'amount': args.get('cobro_monto')}, today)
+            if errors:
+                return None, None, ' '.join(errors.values())
+            body['payment'] = {'amount': str(values['amount']), 'method': values['method']}
+            summary += (f", cobrando {assistant_rules.format_money(values['amount'])} en "
+                        f"{assistant_rules.METHOD_LABELS[values['method']]}")
+        else:
+            summary += ', sin cobro por ahora'
+        return summary, {'method': 'POST', 'path': f"/api/v1/admin/members/{member['id']}/membership", 'json': body}, None
+
+    if name in ('anotar_en_clase', 'sacar_de_clase'):
+        session, error = _assistant_session(user, int_arg(args, 'clase_id'))
+        if error:
+            return None, None, error
+        label = _session_label(session)
+        member_user = db.session.get(User, member['id'])
+        booking = find_session_booking(session.id, member_user)
+        if name == 'anotar_en_clase':
+            if booking:
+                return None, None, 'Ya está anotado en esa clase.'
+            if session.starts_at.date() < today:
+                return None, None, 'Esa clase es de un día anterior.'
+            reason = get_branch_error(member_user, session) or get_booking_error(member_user, session.starts_at.date())
+            if reason:
+                return None, None, f'No se puede anotar: «{reason}». Si corresponde, primero asignale o renovale el abono.'
+            full = confirmed_bookings_count(session.id) >= session.capacity
+            summary = f"Anotar a {who} en {label}"
+            if full:
+                summary += ' (la clase está completa: queda en lista de espera)'
+            return summary, {'method': 'POST', 'path': f'/api/v1/admin/class-sessions/{session.id}/bookings',
+                             'json': {'member_id': member['id']}}, None
+        if not booking:
+            return None, None, 'No está anotado en esa clase.'
+        refund = bool(args.get('devolver_clase'))
+        kind = 'member' if isinstance(booking, ClassBooking) else 'public'
+        summary = f"Sacar a {who} de {label}, {'devolviéndole' if refund else 'sin devolverle'} la clase"
+        return summary, {'method': 'DELETE',
+                         'path': f'/api/v1/admin/class-sessions/{session.id}/bookings/{kind}/{booking.id}',
+                         'query': {'refund': 'true' if refund else 'false'}}, None
+
+    return None, None, 'Herramienta desconocida'
+
+
+@app.route('/api/v1/admin/assistant/chat', methods=['POST'])
+@jwt_required()
+def assistant_chat():
+    user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    api_key = os.getenv('DEEPSEEK_API_KEY')
+    if not api_key:
+        return build_error_response('El asistente todavía no está configurado en el servidor', 503,
+                                    'assistant_not_configured')
+    history, error = assistant_rules.clean_history((request.get_json(silent=True) or {}).get('messages'))
+    if error:
+        return build_error_response(error, 400, 'validation_error')
+
+    gym_settings = get_gym_settings_for_user(user)
+    limit = staff_branch_id(user, gym_settings)
+    messages = [{'role': 'system', 'content': assistant_rules.system_prompt(
+        assistant_name=ASSISTANT_NAME, gym_name=gym_settings.gym_name or 'el estudio',
+        user_name=user.name, role=user.role, now=local_now(),
+        branches=[{'id': b.id, 'name': b.name} for b in active_branches(gym_settings.id)],
+        staff_branch=db.session.get(Branch, limit).name if limit else None)}] + history
+
+    proposals, reply, corrected = [], None, False
+    try:
+        for _round in range(assistant_rules.MAX_TOOL_ROUNDS):
+            message = assistant_rules.chat_completion(
+                messages, api_key=api_key, base_url=os.getenv('DEEPSEEK_BASE_URL', assistant_rules.DEFAULT_BASE_URL),
+                model=os.getenv('ASSISTANT_MODEL', assistant_rules.DEFAULT_MODEL))
+            calls = message.get('tool_calls') or []
+            messages.append({key: message[key] for key in ('role', 'content', 'tool_calls', 'reasoning_content')
+                             if message.get(key) is not None})
+            if not calls:
+                reply = (message.get('content') or '').strip()
+                # Dijo que dejó algo para confirmar sin haberlo armado: se le pide una vez que lo corrija.
+                if not proposals and not corrected and assistant_rules.claims_pending(reply):
+                    corrected, reply = True, None
+                    messages.append({'role': 'user', 'content': assistant_rules.PENDING_CORRECTION})
+                    continue
+                break
+            for call in calls:
+                name = (call.get('function') or {}).get('name')
+                args = assistant_rules.parse_arguments((call.get('function') or {}).get('arguments'))
+                if name in assistant_rules.READ_TOOL_NAMES:
+                    result = _assistant_read(user, name, args)
+                elif name in assistant_rules.WRITE_TOOL_NAMES:
+                    summary, spec, prep_error = _assistant_prepare(user, name, args)
+                    if prep_error:
+                        result = {'error': prep_error}
+                    else:
+                        action = AssistantAction(id=str(uuid.uuid4()), user_id=user.id, gym_settings_id=gym_settings.id,
+                                                 tool=name, summary=summary, request_json=json.dumps(spec))
+                        db.session.add(action)
+                        db.session.commit()
+                        proposals.append({'id': action.id, 'tool': name, 'summary': summary})
+                        result = {'estado': 'pendiente de confirmación (todavía no se hizo)', 'resumen': summary}
+                else:
+                    result = {'error': 'Herramienta desconocida'}
+                messages.append({'role': 'tool', 'tool_call_id': call.get('id'),
+                                 'content': assistant_rules.truncate_result(result)})
+    except assistant_rules.AssistantError as llm_error:
+        logger.warning('assistant_llm_error user=%s error=%s', user.id, llm_error)
+        if not proposals:
+            return build_error_response('El asistente no está respondiendo. Probá de nuevo en un rato.', 502,
+                                        'assistant_unavailable')
+    if not reply:
+        reply = 'Revisá lo que preparé y confirmalo.' if proposals else 'No pude resolverlo. ¿Me lo pedís de otra forma?'
+    return jsonify({'success': True, 'reply': reply, 'proposals': proposals})
+
+
+def _assistant_action_for(user, action_id):
+    action = (AssistantAction.query.filter_by(id=action_id, user_id=user.id)
+              .with_for_update().populate_existing().first())
+    if not action:
+        return None, build_error_response('Acción no encontrada', 404, 'not_found')
+    if action.status != 'pending':
+        return None, build_error_response('Esta acción ya fue confirmada o cancelada', 409, 'conflict')
+    if action.created_at < datetime.utcnow() - timedelta(minutes=assistant_rules.ACTION_TTL_MINUTES):
+        action.status = 'cancelled'
+        action.decided_at = datetime.utcnow()
+        db.session.commit()
+        return None, build_error_response('Pasó mucho tiempo: pedíselo de nuevo al asistente', 409, 'expired')
+    return action, None
+
+
+@app.route('/api/v1/admin/assistant/actions/<action_id>/confirm', methods=['POST'])
+@jwt_required()
+def confirm_assistant_action(action_id):
+    user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    action, error = _assistant_action_for(user, action_id)
+    if error:
+        return error
+    # Se marca antes de ejecutar: un doble clic encuentra la acción en curso y no la repite.
+    action.status = 'running'
+    action.decided_at = datetime.utcnow()
+    db.session.commit()
+
+    spec = json.loads(action.request_json)
+    try:
+        status, payload = _assistant_api(spec['method'], spec['path'], json_body=spec.get('json'),
+                                         query=spec.get('query'), idempotency_key=f'assistant-{action.id}')
+    except Exception:  # noqa: BLE001 - la acción no puede quedar trabada "en curso"
+        logger.exception('assistant_action_failed action=%s', action_id)
+        db.session.rollback()
+        status, payload = 500, {'error': 'No se pudo completar. Revisalo desde la sección correspondiente.'}
+    action = db.session.get(AssistantAction, action_id)
+    ok = 200 <= status < 300
+    action.status = 'done' if ok else 'failed'
+    message = f'Listo: {assistant_rules.done_text(action.summary)}.' if ok else _assistant_error_text(payload)
+    if ok and action.tool == 'anotar_en_clase' and (payload.get('booking') or {}).get('status') == 'waitlist':
+        message += ' Quedó en lista de espera porque la clase está completa.'
+    if ok and action.tool == 'alta_alumno':
+        message += ' Ya podés pedirme asignarle un abono o anotarlo en una clase.'
+    action.result = message
+    create_audit_log('assistant_action_confirmed', 'assistant_action', actor_user_id=user.id,
+                     detail=f'action_id={action.id};tool={action.tool};status={action.status};http={status}')
+    db.session.commit()
+    return jsonify({'success': ok, 'status': action.status, 'message': message}), (200 if ok else 400)
+
+
+@app.route('/api/v1/admin/assistant/actions/<action_id>/cancel', methods=['POST'])
+@jwt_required()
+def cancel_assistant_action(action_id):
+    user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    action, error = _assistant_action_for(user, action_id)
+    if error:
+        return error
+    action.status = 'cancelled'
+    action.decided_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify({'success': True, 'status': 'cancelled', 'message': 'Cancelado, no se hizo nada.'})
 
 
 @app.route('/<subdomain>', methods=['GET'])

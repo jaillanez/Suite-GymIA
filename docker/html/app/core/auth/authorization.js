@@ -15,6 +15,7 @@ export const PAGE_ACCESS_RULES = {
   'admin-users': ['admin', 'recepcion'],
   'admin-bookings': ['admin', 'recepcion'],
   'admin-cash': ['admin', 'recepcion'],
+  'admin-assistant': ['admin', 'recepcion'],
   'admin-staff': ['admin'],
   'admin-memberships': ['admin'],
   'admin-invoices': ['admin'],

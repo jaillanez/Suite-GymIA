@@ -53,6 +53,12 @@ export function createDashboardRouter(handlers) {
       handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
       return;
     }
+    if (page === 'admin-assistant') {
+      activateSection('section-admin-assistant');
+      handlers.loadAdminAssistant();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
     if (page === 'admin-staff') {
       activateSection('section-admin-staff');
       handlers.loadAdminStaff();
