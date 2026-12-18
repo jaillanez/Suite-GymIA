@@ -154,6 +154,15 @@
         .suggest button.link { background: none; color: #fff; opacity: .85; font-weight: 600; padding: 6px; text-decoration: underline; }
         .suggest button:disabled { opacity: .6; cursor: wait; }
         .suggest .suggest-note { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.14); font-size: 14px; }
+        #reservation-content-layout > section { min-width: 0; }
+        .promo { overflow: hidden; display: flex; gap: 14px; align-items: center; margin-bottom: 14px; padding: 12px; border-radius: 16px; background: #fff; border: 1px solid var(--border); box-shadow: var(--shadow-soft); color: var(--text); text-decoration: none; }
+        .promo img { width: 96px; height: 96px; flex: 0 0 96px; object-fit: cover; border-radius: 12px; background: var(--bg); }
+        .promo div { min-width: 0; flex: 1; }
+        .promo small { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+        .promo strong { font-size: 16px; line-height: 1.25; margin: 2px 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .promo p { margin: 0; font-size: 13px; color: var(--text-muted); display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+        .promo .promo-price { margin-top: 4px; font-size: 17px; font-weight: 800; color: var(--secondary); }
+        .promo .promo-go { font-size: 13px; font-weight: 700; color: var(--primary); white-space: nowrap; }
         .nudge button.link { background: none; color: var(--text-muted); font-weight: 600; padding: 6px; }
         .spots.full { color: #2f3b3c; font-weight: 600; }
         .seat-bar { display: flex; gap: 3px; max-width: 220px; margin: 6px 0 4px; }
@@ -274,6 +283,7 @@
             <section>
                 <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
                 <div id="class-suggestion"></div>
+                <div id="partner-promo"></div>
                 <div id="member-nudges"></div>
                 <div id="next-classes"></div>
                 <div id="classes-filters" class="classes-filters">

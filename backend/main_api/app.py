@@ -5,6 +5,7 @@ import secrets
 import logging
 import json
 import threading
+import time as time_module
 import requests
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
@@ -40,6 +41,7 @@ import overview as overview_rules
 import push as push_service
 import recovery as recovery_rules
 import passkeys as passkey_rules
+import promo as promo_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -2249,6 +2251,45 @@ def get_suggested_class():
         'reason': recovery_rules.suggestion_reason(session.starts_at, session.class_type, times),
         'booking_error': rule_error,
     }})
+
+
+PROMO_FEED_URL = os.getenv('PROMO_FEED_URL', 'https://compravendeaqui.com.ar/api/v1/promo/feed?src=alma')
+PROMO_ALLOWED_HOSTS = tuple(h.strip().lower() for h in os.getenv(
+    'PROMO_ALLOWED_HOSTS', ','.join(promo_rules.DEFAULT_ALLOWED_HOSTS)).split(',') if h.strip())
+_promo_cache = {'items': [], 'expires': 0.0}
+_promo_lock = threading.Lock()
+
+
+def _promo_items():
+    """Productos de CompraVendeAquí guardados unos minutos por proceso. Sin datos de nadie: solo se pide la tanda."""
+    now = time_module.time()
+    if now < _promo_cache['expires']:
+        return _promo_cache['items']
+    with _promo_lock:
+        if now < _promo_cache['expires']:
+            return _promo_cache['items']
+        items, ttl = [], promo_rules.FEED_RETRY_SECONDS
+        try:
+            response = requests.get(PROMO_FEED_URL, timeout=promo_rules.FEED_TIMEOUT_SECONDS, allow_redirects=False,
+                                    headers={'Accept': 'application/json', 'User-Agent': 'Alma-promo/1'})
+            if response.status_code == 200:
+                items = promo_rules.parse_feed(response.json(), PROMO_ALLOWED_HOSTS)
+                ttl = promo_rules.FEED_TTL_SECONDS if items else promo_rules.FEED_RETRY_SECONDS
+        except (requests.RequestException, ValueError):
+            pass
+        _promo_cache.update(items=items, expires=now + ttl)
+        return items
+
+
+@app.route('/api/promo/card', methods=['GET'])
+def get_promo_card():
+    """Un producto al azar de CompraVendeAquí para la tarjeta de publicidad, o null si no hay (se oculta)."""
+    if not PROMO_FEED_URL or PROMO_FEED_URL == 'off' or not promo_rules.allowed_url(PROMO_FEED_URL, PROMO_ALLOWED_HOSTS):
+        return jsonify({'item': None})
+    items = _promo_items()
+    response = jsonify({'item': secrets.choice(items) if items else None})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.route('/api/push/key', methods=['GET'])

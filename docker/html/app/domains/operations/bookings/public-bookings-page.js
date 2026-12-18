@@ -587,6 +587,44 @@ async function updateSessionPanel() {
 
 const PUSH_DISMISS_KEY = "gymia_push_card_dismissed";
 
+/**
+ * Publicidad de CompraVendeAquí debajo de la próxima clase: un producto al azar que lleva a comprarlo.
+ * El link va a CompraVendeAquí, que cuenta el clic; solo se le dice de qué estudio vino, nunca quién es la alumna.
+ */
+async function renderPartnerPromo() {
+  const box = document.getElementById("partner-promo");
+  if (!box) return;
+  const result = await apiPublicCall("/promo/card").catch(() => null);
+  const item = result?.item;
+  if (!item) {
+    box.innerHTML = "";
+    return;
+  }
+  let link;
+  try {
+    link = new URL(item.click_url);
+  } catch (_error) {
+    return;
+  }
+  if (link.protocol !== "https:") return;
+  link.searchParams.set("gym", currentSubdomain || "");
+  link.searchParams.set("lugar", "reservas");
+  const price = item.price == null ? "" : new Intl.NumberFormat("es-AR", {
+    style: "currency", currency: item.currency === "USD" ? "USD" : "ARS", maximumFractionDigits: 0,
+  }).format(item.price);
+  box.innerHTML = `
+    <a class="promo" href="${escapeHtml(link.toString())}" target="_blank" rel="noopener sponsored">
+      <img src="${escapeHtml(item.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+      <div>
+        <small>Publicidad · CompraVendeAquí</small>
+        <strong>${escapeHtml(item.title)}</strong>
+        ${item.description ? `<p>${escapeHtml(item.description)}</p>` : ""}
+        ${price ? `<div class="promo-price">${escapeHtml(price)}</div>` : ""}
+      </div>
+      <span class="promo-go" aria-hidden="true">Ver ›</span>
+    </a>`;
+}
+
 /** Arriba de todo: la próxima clase según lo que suele reservar, para reservarla en un toque sin buscarla. */
 async function renderClassSuggestion(user) {
   const box = document.getElementById("class-suggestion");
@@ -1639,6 +1677,7 @@ async function loadGymData() {
     }
 
     renderGymInfo(settings);
+    renderPartnerPromo();
     classesData = await fetchClasses(subdomain);
     populateClassTypeOptions();
     populateBranchOptions();
