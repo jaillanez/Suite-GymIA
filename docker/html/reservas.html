@@ -145,6 +145,15 @@
         .account-list li:last-child { border-bottom: none; }
         .last-class-note { margin-top: 16px; padding: 14px; border-radius: 12px; background: #fff7ea; border: 1px solid #f3c77a; text-align: left; font-size: 14px; }
         .last-class-note button { margin-top: 10px; padding: 9px 14px; border-radius: 10px; border: none; background: var(--primary); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+        .suggest { margin-bottom: 14px; padding: 16px 18px; border-radius: 16px; background: linear-gradient(135deg, var(--primary), #134a50); color: #fff; box-shadow: var(--shadow-soft); }
+        .suggest small { display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; opacity: .85; }
+        .suggest h4 { font-size: 19px; margin: 4px 0 2px; }
+        .suggest p { margin: 0; font-size: 14px; opacity: .92; }
+        .suggest .suggest-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+        .suggest button { padding: 10px 18px; border-radius: 10px; border: none; background: var(--secondary); color: #fff; font: inherit; font-weight: 800; cursor: pointer; }
+        .suggest button.link { background: none; color: #fff; opacity: .85; font-weight: 600; padding: 6px; text-decoration: underline; }
+        .suggest button:disabled { opacity: .6; cursor: wait; }
+        .suggest .suggest-note { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.14); font-size: 14px; }
         .nudge button.link { background: none; color: var(--text-muted); font-weight: 600; padding: 6px; }
         .spots.full { color: #2f3b3c; font-weight: 600; }
         .seat-bar { display: flex; gap: 3px; max-width: 220px; margin: 6px 0 4px; }
@@ -264,6 +273,7 @@
             </aside>
             <section>
                 <h2 id="reservation-classes-title" style="font-size:24px; font-weight:800; letter-spacing:-0.01em; margin-bottom:20px;">Seleccioná una clase para reservar</h2>
+                <div id="class-suggestion"></div>
                 <div id="member-nudges"></div>
                 <div id="next-classes"></div>
                 <div id="classes-filters" class="classes-filters">

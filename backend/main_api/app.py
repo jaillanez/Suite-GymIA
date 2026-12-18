@@ -2185,6 +2185,72 @@ def get_my_account():
     })
 
 
+@app.route('/api/me/suggested-class', methods=['GET'])
+@jwt_required()
+def get_suggested_class():
+    """La próxima clase que le conviene a la alumna según lo que suele reservar, para reservarla en un toque."""
+    user = get_authenticated_user()
+    if not user or user.role not in (None, 'cliente'):
+        return jsonify({'suggestion': None})
+    gym = get_gym_settings_for_user(user)
+    if not gym:
+        return jsonify({'suggestion': None})
+    now = local_now()
+
+    def mine(model, condition):
+        return (db.session.query(model.session_id, model.status, ClassSession.starts_at, ClassSession.class_type,
+                                 ClassSession.branch_id)
+                .join(ClassSession, ClassSession.id == model.session_id)
+                .filter(condition, ClassSession.gym_settings_id == gym.id,
+                        ClassSession.starts_at >= now - recovery_rules.SUGGEST_LOOKBACK).all())
+
+    rows = mine(ClassBooking, ClassBooking.user_id == user.id)
+    if user.email:
+        rows += mine(PublicClassBooking, PublicClassBooking.client_email == user.email)
+    booked_ids = {r.session_id for r in rows}
+    history = [{'starts_at': r.starts_at, 'class_type': r.class_type, 'branch_id': r.branch_id}
+               for r in rows if r.status == 'confirmed']
+    if not history:
+        return jsonify({'suggestion': None})
+
+    slots = {(h['starts_at'].weekday(), h['starts_at'].hour, h['starts_at'].minute, h['class_type'], h['branch_id'])
+             for h in history}
+    query = ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym.id, ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= now + recovery_rules.SUGGEST_MIN_LEAD,
+        ClassSession.starts_at <= now + recovery_rules.SUGGEST_AHEAD)
+    branch_condition = visible_branch_filter(user, gym)
+    if branch_condition is not None:
+        query = query.filter(branch_condition)
+    sessions = [s for s in query.order_by(ClassSession.starts_at).all()
+                if (s.starts_at.weekday(), s.starts_at.hour, s.starts_at.minute, s.class_type, s.branch_id) in slots]
+    upcoming = [{'session_id': s.id, 'starts_at': s.starts_at, 'class_type': s.class_type, 'branch_id': s.branch_id,
+                 'booked': s.id in booked_ids,
+                 'free': 0 if s.id in booked_ids else max(int(s.capacity or 0) - confirmed_bookings_count(s.id), 0)}
+                for s in sessions]
+    found = recovery_rules.suggest_next_class(history, upcoming, now)
+    if not found:
+        return jsonify({'suggestion': None})
+    chosen, times = found
+    session = db.session.get(ClassSession, chosen['session_id'])
+    branch = db.session.get(Branch, session.branch_id) if session.branch_id else None
+    rule_error = get_branch_error(user, session) or get_booking_error(user, session.starts_at.date())
+    db.session.rollback()  # Las reglas pueden normalizar créditos: acá solo se consulta.
+    return jsonify({'suggestion': {
+        'session_id': session.id,
+        'class_type': session.class_type,
+        'instructor': session.instructor,
+        'starts_at': session.starts_at.isoformat(),
+        'day': session.starts_at.date().isoformat(),
+        'time': session.starts_at.strftime('%H:%M'),
+        'branch_name': branch.name if branch and len(active_branches(gym.id)) > 1 else None,
+        'free': chosen['free'],
+        'when': recovery_rules.when_label(session.starts_at, now.date()),
+        'reason': recovery_rules.suggestion_reason(session.starts_at, session.class_type, times),
+        'booking_error': rule_error,
+    }})
+
+
 @app.route('/api/push/key', methods=['GET'])
 def push_public_key():
     """Clave pública para que el navegador se suscriba a las notificaciones."""

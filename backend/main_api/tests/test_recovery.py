@@ -95,5 +95,43 @@ class LastPaidClassTests(unittest.TestCase):
         self.assertTrue(recovery.is_last_paid_class('current', 0, False, [0]))
 
 
+class SuggestNextClassTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 17, 10, 0)  # jueves
+
+    def cls(self, sid, starts_at, free=3, booked=False, class_type='Reformer', branch_id=1):
+        return {'session_id': sid, 'starts_at': starts_at, 'class_type': class_type, 'branch_id': branch_id,
+                'free': free, 'booked': booked}
+
+    def test_next_week_same_slot_after_booking_this_week(self):
+        fri = datetime(2026, 12, 18, 16, 0)
+        history = [{'starts_at': fri, 'class_type': 'Reformer', 'branch_id': 1}]
+        upcoming = [self.cls(1, fri, booked=True), self.cls(2, fri + timedelta(days=7)),
+                    self.cls(3, datetime(2026, 12, 19, 9, 0))]
+        chosen, times = recovery.suggest_next_class(history, upcoming, self.NOW)
+        self.assertEqual((chosen['session_id'], times), (2, 1))
+
+    def test_most_repeated_slot_wins_and_full_classes_are_skipped(self):
+        tue, fri = datetime(2026, 12, 8, 18, 0), datetime(2026, 12, 11, 16, 0)
+        history = [{'starts_at': tue, 'class_type': 'Reformer', 'branch_id': 1},
+                   {'starts_at': tue - timedelta(days=7), 'class_type': 'Reformer', 'branch_id': 1},
+                   {'starts_at': fri, 'class_type': 'Reformer', 'branch_id': 1}]
+        upcoming = [self.cls(1, datetime(2026, 12, 18, 16, 0)), self.cls(2, datetime(2026, 12, 22, 18, 0), free=0),
+                    self.cls(3, datetime(2026, 12, 29, 18, 0))]
+        chosen, times = recovery.suggest_next_class(history, upcoming, self.NOW)
+        self.assertEqual((chosen['session_id'], times), (3, 2))
+
+    def test_no_history_or_too_soon(self):
+        self.assertIsNone(recovery.suggest_next_class([], [self.cls(1, datetime(2026, 12, 18, 16, 0))], self.NOW))
+        soon = datetime(2026, 12, 17, 10, 30)
+        history = [{'starts_at': soon - timedelta(days=7), 'class_type': 'Reformer', 'branch_id': 1}]
+        self.assertIsNone(recovery.suggest_next_class(history, [self.cls(1, soon)], self.NOW))
+
+    def test_reason(self):
+        fri = datetime(2026, 12, 18, 16, 0)
+        self.assertEqual(recovery.suggestion_reason(fri, 'Reformer', 3), 'Como venís los viernes a las 16:00')
+        self.assertEqual(recovery.suggestion_reason(fri, 'Reformer', 1), 'Como reservaste Reformer el viernes a las 16:00')
+        self.assertIn('el sábado', recovery.suggestion_reason(datetime(2026, 12, 19, 9), 'Mat', 1))
+
+
 if __name__ == '__main__':
     unittest.main()

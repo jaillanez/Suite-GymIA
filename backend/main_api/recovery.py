@@ -124,3 +124,47 @@ def is_last_paid_class(credit_source, credits_left, unlimited, upcoming_credits)
     if any(c is None or c > 0 for c in upcoming_credits):
         return False
     return int(credits_left or 0) <= 0
+
+
+# Próxima clase sugerida: cuánto historial mirar, hasta cuándo buscar y con cuánta anticipación.
+SUGGEST_LOOKBACK = timedelta(weeks=8)
+SUGGEST_AHEAD = timedelta(days=14)
+SUGGEST_MIN_LEAD = timedelta(hours=1)
+_WEEKDAYS = ('lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados', 'domingos')
+
+
+def _slot(item):
+    when = item['starts_at']
+    return when.weekday(), when.hour, when.minute, item['class_type'], item.get('branch_id')
+
+
+def suggest_next_class(history, upcoming, now: datetime):
+    """La próxima clase que conviene ofrecerle, según el horario que más reserva.
+
+    history: reservas de la alumna (dicts con starts_at, class_type, branch_id), pasadas y futuras.
+    upcoming: clases que puede ver (dicts con session_id, starts_at, class_type, branch_id, free, booked).
+    Devuelve (clase, veces que reservó ese horario) o None. Busca la más cercana de su horario más repetido
+    que no tenga reservada y con lugar; si ese horario no tiene, prueba con el siguiente.
+    """
+    counts = {}
+    for item in history:
+        counts[_slot(item)] = counts.get(_slot(item), 0) + 1
+    if not counts:
+        return None
+    earliest = now + SUGGEST_MIN_LEAD
+    options = sorted(
+        (c for c in upcoming
+         if _slot(c) in counts and not c.get('booked') and (c.get('free') or 0) > 0 and c['starts_at'] >= earliest),
+        key=lambda c: (-counts[_slot(c)], c['starts_at']),
+    )
+    return (options[0], counts[_slot(options[0])]) if options else None
+
+
+def suggestion_reason(starts_at: datetime, class_type, times):
+    """«Como venís los viernes a las 16:00» / «Como reservaste Pilates Reformer el viernes a las 16:00»."""
+    day = _WEEKDAYS[starts_at.weekday()]
+    hour = starts_at.strftime('%H:%M')
+    if times > 1:
+        return f'Como venís los {day} a las {hour}'
+    singular = day[:-1] if day.endswith('s') and day not in ('lunes', 'martes', 'miércoles', 'jueves', 'viernes') else day
+    return f'Como reservaste {class_type} el {singular} a las {hour}'

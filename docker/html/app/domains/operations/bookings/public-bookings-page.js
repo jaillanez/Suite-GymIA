@@ -116,6 +116,16 @@ function renderClassItem(classItem, dateIso) {
 }
 
 /** Las próximas clases (las que todavía no empezaron) arriba de todo, para reservar en un toque. */
+/** Vuelve a traer las clases para que los lugares libres reflejen la reserva recién hecha. */
+async function refreshClassesAfterBooking() {
+  try {
+    classesData = await fetchClasses(currentSubdomain);
+    renderClasses();
+  } catch (_error) {
+    // Si falla, la lista se actualiza la próxima vez que se abra la página.
+  }
+}
+
 function renderNextClasses() {
   const box = document.getElementById("next-classes");
   if (!box) return;
@@ -547,10 +557,12 @@ async function updateSessionPanel() {
     }
     setQuickMenuActive("");
     renderMemberNudges(null);
+    renderClassSuggestion(null);
     return;
   }
 
   renderMemberNudges(user);
+  renderClassSuggestion(user);
   const initials = user.avatar_initials || (user.name || "U").slice(0, 2).toUpperCase();
   avatar.textContent = initials;
   name.textContent = user.name || user.email || "Usuario";
@@ -574,6 +586,67 @@ async function updateSessionPanel() {
 }
 
 const PUSH_DISMISS_KEY = "gymia_push_card_dismissed";
+
+/** Arriba de todo: la próxima clase según lo que suele reservar, para reservarla en un toque sin buscarla. */
+async function renderClassSuggestion(user) {
+  const box = document.getElementById("class-suggestion");
+  if (!box) return;
+  if (!user || user.role !== "cliente") {
+    box.innerHTML = "";
+    return;
+  }
+  const result = await apiCall("/me/suggested-class").catch(() => null);
+  const item = result?.suggestion;
+  if (!item) {
+    box.innerHTML = "";
+    return;
+  }
+  const where = [item.instructor && `con ${item.instructor}`, item.branch_name].filter(Boolean).join(" · ");
+  box.innerHTML = `
+    <div class="suggest">
+      <small>✨ Tu próxima clase</small>
+      <h4>${escapeHtml(item.class_type)} · ${escapeHtml(item.when)}</h4>
+      <p>${escapeHtml(item.reason)}${where ? ` · ${escapeHtml(where)}` : ""}</p>
+      ${item.booking_error
+        ? `<div class="suggest-note">${escapeHtml(item.booking_error)}</div>
+           <div class="suggest-actions"><button type="button" data-suggest="account">Ver mi cuenta</button></div>`
+        : `<div class="suggest-actions">
+             <button type="button" data-suggest="book">Reservar</button>
+             <span style="font-size:13px; opacity:.85;">${item.free === 1 ? "¡Queda 1 lugar!" : `Quedan ${Number(item.free)} lugares`}</span>
+           </div>`}
+    </div>`;
+  box.querySelector('[data-suggest="account"]')?.addEventListener("click", () => openReservationFeature("cuenta"));
+  box.querySelector('[data-suggest="book"]')?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Reservando...";
+    const booking = await apiCall("/gym/classes/book", {
+      method: "POST",
+      body: JSON.stringify({ session_id: item.session_id, subdomain: currentSubdomain }),
+    });
+    const card = box.querySelector(".suggest");
+    if (!booking?.success) {
+      button.disabled = false;
+      button.textContent = "Reservar";
+      card.insertAdjacentHTML("beforeend", `<div class="suggest-note">${escapeHtml(booking?.error || "No se pudo reservar")}</div>`);
+      return;
+    }
+    const left = booking.last_paid_class
+      ? "Esta fue la última clase paga de tu abono: renovalo desde «Mi cuenta»."
+      : booking.credits_left != null ? `Te ${booking.credits_left === 1 ? "queda 1 clase" : `quedan ${Number(booking.credits_left)} clases`} en tu abono.` : "";
+    card.innerHTML = `
+      <small>✓ Reservada</small>
+      <h4>${escapeHtml(booking.booking?.status === "waitlist"
+        ? `Quedaste en lista de espera para ${item.when}`
+        : `¡Listo! Te esperamos ${item.when}`)}</h4>
+      ${left ? `<p>${escapeHtml(left)}</p>` : ""}`;
+    const fresh = await ensureCurrentUser(true).catch(() => null);
+    if (booking.last_paid_class && fresh) localStorage.setItem(noClassesKey(fresh), "1");
+    // La sesión, las clases del abono y la sugerencia siguiente se actualizan en un momento.
+    setTimeout(() => { updateSessionPanel().catch(() => {}); }, 4000);
+    refreshClassesAfterBooking();
+  });
+}
 
 /** El aviso «ya usaste todas tus clases» se muestra una vez por abono. */
 function noClassesKey(user) {
