@@ -4,6 +4,7 @@ import { isStaffUser, staffBranchId } from "../../../core/auth/current-user.js";
 import { mountMemberImport } from "./member-import.js";
 import { createMemberProfileHandlers } from "./member-profile.js";
 import { avatar, progressBar } from "./visual.js";
+import { mountHolidays } from "./holidays.js";
 
 /**
  * @param {{ apiCall: Function, formatDate: Function, navigate?: (page: string) => void }} deps
@@ -999,7 +1000,13 @@ export function createAdminPanelsHandlers({ apiCall, formatDate, navigate }) {
     }
 
     container.innerHTML = '<div class="loading">Cargando agenda...</div>';
+    const holidaysBox = document.getElementById("admin-holidays");
+    const branchesResponse = holidaysBox ? apiCall("/v1/admin/branches") : null;
     await renderAndBindSchedules(container);
+    if (holidaysBox) {
+      const branches = ((await branchesResponse)?.branches || []).filter((b) => b.is_active !== false);
+      await mountHolidays(holidaysBox, { apiCall, branches, canEdit: !isStaffUser() });
+    }
   }
 
   return {

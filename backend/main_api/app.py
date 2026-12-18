@@ -13,7 +13,7 @@ from flask_jwt_extended import JWTManager, create_access_token, jwt_required, ge
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 from dotenv import load_dotenv
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import mercadopago
 from werkzeug.exceptions import HTTPException
@@ -42,6 +42,7 @@ import push as push_service
 import recovery as recovery_rules
 import passkeys as passkey_rules
 import promo as promo_rules
+import holidays as holiday_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -642,6 +643,21 @@ class ClassSession(db.Model):
     created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
+    # Feriado que la suspendió: al borrar el feriado la clase vuelve. NULL = activa o suspendida a mano.
+    holiday_id = db.Column(db.Integer, db.ForeignKey('studio_holidays.id'), nullable=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class StudioHoliday(db.Model):
+    """Día sin clases del estudio (feriado o cierre). Sin sucursal vale para todas."""
+    __tablename__ = 'studio_holidays'
+    __table_args__ = (db.UniqueConstraint('gym_settings_id', 'date', 'branch_id', name='uq_studio_holiday'),)
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    date = db.Column(db.Date, nullable=False, index=True)
+    name = db.Column(db.String(60), nullable=False)
+    branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id'))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -737,6 +753,11 @@ def ensure_schema_updates():
         db.session.execute(text('ALTER TABLE push_subscriptions DROP CONSTRAINT IF EXISTS push_subscriptions_endpoint_key'))
         db.session.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_push_subscription_user_endpoint '
                                 'ON push_subscriptions (user_id, endpoint)'))
+        db.session.commit()
+    session_columns = {col['name'] for col in inspector.get_columns('class_sessions')}
+    if 'holiday_id' not in session_columns:
+        db.session.execute(text('ALTER TABLE class_sessions ADD COLUMN holiday_id INTEGER REFERENCES studio_holidays(id)'))
+        db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_class_sessions_holiday_id ON class_sessions (holiday_id)'))
         db.session.commit()
     challenge_columns = {col['name'] for col in inspector.get_columns('webauthn_challenges')}
     if 'client_ip' not in challenge_columns:
@@ -1611,6 +1632,12 @@ def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
     rules = ClassRecurrenceRule.query.filter_by(gym_settings_id=gym_settings_id, is_active=True).all()
     if not rules:
         return
+    # Los feriados del estudio no generan clases: si se borra el feriado, la próxima pasada las crea.
+    closed = {}
+    for holiday in StudioHoliday.query.filter(StudioHoliday.gym_settings_id == gym_settings_id,
+                                              StudioHoliday.date >= now_local.date(),
+                                              StudioHoliday.date <= until_local.date()).all():
+        closed.setdefault(holiday.date, []).append(holiday.branch_id)
 
     created_count = 0
     for rule in rules:
@@ -1632,6 +1659,9 @@ def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
         next_dt = first
         to_add = []
         while next_dt < until_local:
+            if any(holiday_rules.holiday_applies(b, rule.branch_id) for b in closed.get(next_dt.date(), ())):
+                next_dt = next_dt + timedelta(days=7)
+                continue
             if next_dt not in existing:
                 to_add.append(ClassSession(
                     class_type=rule.class_type,
@@ -5093,6 +5123,151 @@ def _read_branch_data(gym_settings_id, exclude_id=None):
     if any(normalize_header(b.name) == normalize_header(name) and b.id != exclude_id for b in active_branches(gym_settings_id)):
         return None, None, 'Ya existe una sucursal con ese nombre'
     return name, address, None
+
+
+def _holiday_sessions(holiday, active=True):
+    """Clases del día del feriado que le corresponden (todas las sucursales o la suya) y que todavía no empezaron."""
+    day_start = datetime.combine(holiday.date, datetime.min.time())
+    query = ClassSession.query.filter(
+        ClassSession.gym_settings_id == holiday.gym_settings_id,
+        ClassSession.starts_at >= max(day_start, local_now()),
+        ClassSession.starts_at < day_start + timedelta(days=1))
+    if holiday.branch_id:
+        query = query.filter(ClassSession.branch_id == holiday.branch_id)
+    if active:
+        query = query.filter(ClassSession.is_active.is_(True))
+    return query.order_by(ClassSession.starts_at).all()
+
+
+def apply_holiday(holiday):
+    """Suspende las clases del feriado: devuelve las clases a las anotadas y las avisa. Retorna (suspendidas, afectadas)."""
+    affected, count = [], 0
+    for session in _holiday_sessions(holiday):
+        affected += release_session_bookings(session)
+        session.is_active = False
+        session.holiday_id = holiday.id
+        count += 1
+    return count, affected
+
+
+def _serialize_holiday(holiday, branch_names, suspended):
+    return {'id': holiday.id, 'date': holiday.date.isoformat(), 'name': holiday.name,
+            'branch_id': holiday.branch_id, 'branch_name': branch_names.get(holiday.branch_id),
+            'suspended': suspended.get(holiday.id, 0)}
+
+
+@app.route('/api/v1/admin/holidays', methods=['GET'])
+@jwt_required()
+def list_holidays():
+    """Feriados del estudio de hoy en adelante (y los de este año ya pasados, para consulta)."""
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    today = local_now().date()
+    rows = (StudioHoliday.query.filter(StudioHoliday.gym_settings_id == gym.id,
+                                       StudioHoliday.date >= date(today.year, 1, 1))
+            .order_by(StudioHoliday.date, StudioHoliday.branch_id).all())
+    suspended = dict(db.session.query(ClassSession.holiday_id, db.func.count(ClassSession.id))
+                     .filter(ClassSession.holiday_id.in_([h.id for h in rows]))
+                     .group_by(ClassSession.holiday_id).all()) if rows else {}
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym.id)}
+    upcoming = [h for h in holiday_rules.national_holidays(today.year) + holiday_rules.national_holidays(today.year + 1)
+                if h['date'] >= today]
+    loaded = {(h.date, h.branch_id) for h in rows}
+    return jsonify({
+        'today': today.isoformat(),
+        'holidays': [_serialize_holiday(h, branch_names, suspended) for h in rows],
+        'national_missing': [{'date': h['date'].isoformat(), 'name': h['name'], 'pending': h['pending']}
+                             for h in upcoming if (h['date'], None) not in loaded],
+    })
+
+
+@app.route('/api/v1/admin/holidays', methods=['POST'])
+@jwt_required()
+def create_holiday():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    clean, errors = holiday_rules.validate_holiday(request.get_json(silent=True) or {}, local_now().date())
+    if errors:
+        return jsonify({'success': False, 'error': next(iter(errors.values())), 'errors': errors,
+                        'code': 'validation_error'}), 400
+    if clean['branch_id'] and not Branch.query.filter_by(id=clean['branch_id'], gym_settings_id=gym.id).first():
+        return build_error_response('Sucursal no encontrada', 404, 'not_found')
+    exists = StudioHoliday.query.filter_by(gym_settings_id=gym.id, date=clean['date'], branch_id=clean['branch_id']).first()
+    if exists:
+        return build_error_response('Ese día ya está cargado como feriado', 409, 'conflict')
+    holiday = StudioHoliday(gym_settings_id=gym.id, created_by=admin_user.id, **clean)
+    db.session.add(holiday)
+    db.session.flush()
+    count, affected = apply_holiday(holiday)
+    refunded = sum(1 for item in affected if item['credit_refunded'])
+    create_audit_log('studio_holiday_created', 'studio_holiday', holiday.id, actor_user_id=admin_user.id,
+                     detail=f'date={holiday.date};branch={holiday.branch_id};suspended={count};released={len(affected)}')
+    db.session.commit()
+    return jsonify({'success': True, 'id': holiday.id, 'suspended': count, 'affected': affected,
+                    'credits_refunded': refunded}), 201
+
+
+@app.route('/api/v1/admin/holidays/national', methods=['POST'])
+@jwt_required()
+def load_national_holidays():
+    """Carga de una los feriados nacionales que faltan (de hoy en adelante, del año pedido). Los «a confirmar» no."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    today = local_now().date()
+    try:
+        year = int((request.get_json(silent=True) or {}).get('year') or today.year)
+    except (TypeError, ValueError):
+        return build_error_response('Año inválido', 400, 'validation_error')
+    if year not in (today.year, today.year + 1):
+        return build_error_response('Elegí este año o el próximo', 400, 'validation_error')
+    loaded = {h.date for h in StudioHoliday.query.filter_by(gym_settings_id=gym.id, branch_id=None)}
+    added, suspended, affected = [], 0, []
+    for item in holiday_rules.national_holidays(year):
+        if item['pending'] or item['date'] < today or item['date'] in loaded:
+            continue
+        holiday = StudioHoliday(gym_settings_id=gym.id, date=item['date'], name=item['name'][:60], created_by=admin_user.id)
+        db.session.add(holiday)
+        db.session.flush()
+        count, released = apply_holiday(holiday)
+        suspended += count
+        affected += released
+        added.append({'date': item['date'].isoformat(), 'name': item['name'], 'suspended': count})
+    create_audit_log('studio_holidays_national_loaded', 'studio_holiday', actor_user_id=admin_user.id,
+                     detail=f'year={year};added={len(added)};suspended={suspended};released={len(affected)}')
+    db.session.commit()
+    return jsonify({'success': True, 'added': added, 'suspended': suspended, 'affected': affected,
+                    'credits_refunded': sum(1 for item in affected if item['credit_refunded'])})
+
+
+@app.route('/api/v1/admin/holidays/<int:holiday_id>', methods=['DELETE'])
+@jwt_required()
+def delete_holiday(holiday_id):
+    """Borra el feriado y vuelven sus clases (las que todavía no pasaron), vacías: las reservas ya se devolvieron."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    holiday = StudioHoliday.query.filter_by(id=holiday_id, gym_settings_id=gym.id).first()
+    if not holiday:
+        return build_error_response('Feriado no encontrado', 404, 'not_found')
+    restored = 0
+    for session in ClassSession.query.filter_by(holiday_id=holiday.id).all():
+        if session.starts_at > local_now():
+            session.is_active = True
+            restored += 1
+        session.holiday_id = None
+    db.session.delete(holiday)
+    create_audit_log('studio_holiday_deleted', 'studio_holiday', holiday_id, actor_user_id=admin_user.id,
+                     detail=f'restored={restored}')
+    db.session.commit()
+    materialize_recurring_class_sessions(gym.id, 84)  # clases que nunca se generaron por el feriado
+    return jsonify({'success': True, 'restored': restored})
 
 
 @app.route('/api/v1/admin/branches', methods=['GET'])
