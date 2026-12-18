@@ -91,6 +91,12 @@ function seatBar(available, spots) {
     `<span style="background:${i < taken ? color : "rgba(0,0,0,0.09)"}"></span>`).join("")}</div>`;
 }
 
+/** Las especialidades del profe de la clase (hasta 3), para que la alumna elija con quién ir. */
+function specialtyChips(specialties) {
+  const list = (Array.isArray(specialties) ? specialties : []).slice(0, 3);
+  return list.length ? `<div class="spec-chips">${list.map((s) => `<span class="spec-chip">${escapeHtml(s)}</span>`).join("")}</div>` : "";
+}
+
 function renderClassItem(classItem, dateIso) {
   const [label, tone] = spotsLabel(classItem.available, classItem.spots);
   const details = [classItem.instructor, classItem.duration ? `${classItem.duration} min` : null,
@@ -102,6 +108,7 @@ function renderClassItem(classItem, dateIso) {
         <div class="class-details">
           <h4>${escapeHtml(classItem.type)}</h4>
           <p>${escapeHtml(details)}</p>
+          ${specialtyChips(classItem.instructor_specialties)}
           ${seatBar(classItem.available, classItem.spots)}
           <span class="spots ${tone}">${escapeHtml(label)}</span>
         </div>
@@ -200,6 +207,7 @@ function renderGymInfo(settings) {
   ];
   const plans = settings.membership_types || [];
   const branches = (settings.branches || []).filter((b) => b.name);
+  const instructors = (settings.instructors || []).filter((i) => i.name && (i.specialties?.length || i.bio));
   box.innerHTML = `
     <div class="perks">${perks.map(([icon, text]) => `<div class="perk"><span aria-hidden="true">${icon}</span>${escapeHtml(text)}</div>`).join("")}</div>
     ${plans.length ? `
@@ -210,6 +218,17 @@ function renderGymInfo(settings) {
           <div class="plan-name">${escapeHtml(plan.name)}</div>
           <div class="plan-price">${escapeHtml(formatMoney(plan.price))}<small> / ${escapeHtml(durationText(plan.duration_unit, plan.duration_count))}</small></div>
           ${planDetail(plan) ? `<div class="plan-detail">${escapeHtml(planDetail(plan))}</div>` : ""}
+        </div>`).join("")}</div>` : ""}
+    ${instructors.length ? `
+      <h2 class="info-title">Nuestros profes</h2>
+      <div class="instructors">${instructors.map((teacher) => `
+        <div class="instructor">
+          <div class="instructor-head">
+            <span class="instructor-avatar" aria-hidden="true">${escapeHtml(teacher.name.trim().charAt(0).toUpperCase())}</span>
+            <strong>${escapeHtml(teacher.name)}</strong>
+          </div>
+          ${specialtyChips(teacher.specialties)}
+          ${teacher.bio ? `<p>${escapeHtml(teacher.bio)}</p>` : ""}
         </div>`).join("")}</div>` : ""}
     ${branches.length ? `
       <h2 class="info-title">${branches.length > 1 ? "Sucursales" : "Dónde estamos"}</h2>

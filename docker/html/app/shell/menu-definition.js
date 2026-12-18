@@ -46,6 +46,7 @@ export const MENU_ENTRIES = [
   { type: 'item', label: 'Alumnos', page: 'admin-users', icon: '👥', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Turnos', page: 'admin-bookings', icon: '📅', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Avisos', page: 'admin-reminders', icon: '🔔', roles: ['admin', 'recepcion'] },
+  { type: 'item', label: 'Profesores', page: 'admin-instructors', icon: '🧑‍🏫', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Caja', page: 'admin-cash', icon: '💵', roles: ['admin', 'recepcion'] },
   { type: 'item', label: 'Equipo', page: 'admin-staff', icon: '🧑‍💼', roles: ['admin'] },
   { type: 'item', label: 'Abonos', page: 'admin-memberships', icon: '🎟️', roles: ['admin'] },

@@ -82,7 +82,7 @@
  */
 
 /**
- * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-cash'|'admin-assistant'|'admin-reminders'|'admin-staff'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
+ * @typedef {'dashboard'|'gymia'|'rutinas'|'progreso'|'turnos'|'facturacion'|'acceso'|'perfil'|'admin-dashboard'|'admin-users'|'admin-bookings'|'admin-cash'|'admin-assistant'|'admin-reminders'|'admin-instructors'|'admin-staff'|'admin-memberships'|'admin-invoices'|'admin-schedules'|'admin-gym-config'} AppPageId
  */
 
 export {};

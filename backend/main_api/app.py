@@ -43,6 +43,7 @@ import recovery as recovery_rules
 import passkeys as passkey_rules
 import promo as promo_rules
 import holidays as holiday_rules
+import instructors as instructor_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -646,6 +647,19 @@ class ClassSession(db.Model):
     # Feriado que la suspendió: al borrar el feriado la clase vuelve. NULL = activa o suspendida a mano.
     holiday_id = db.Column(db.Integer, db.ForeignKey('studio_holidays.id'), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Instructor(db.Model):
+    """Ficha de un profesor: especialidades y una presentación corta. Se une a sus clases por nombre."""
+    __tablename__ = 'instructors'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    name = db.Column(db.String(100), nullable=False)
+    specialties = db.Column(db.JSON, nullable=False, default=list)
+    bio = db.Column(db.String(240))
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class StudioHoliday(db.Model):
@@ -5125,6 +5139,132 @@ def _read_branch_data(gym_settings_id, exclude_id=None):
     return name, address, None
 
 
+def instructor_profiles(gym_settings_id):
+    """Fichas activas del estudio por clave de nombre, para mostrar la especialidad junto a cada clase."""
+    return {instructor_rules.name_key(i.name): i
+            for i in Instructor.query.filter_by(gym_settings_id=gym_settings_id, is_active=True)}
+
+
+def _serialize_instructor(instructor, upcoming=None):
+    return {'id': instructor.id, 'name': instructor.name, 'specialties': list(instructor.specialties or []),
+            'bio': instructor.bio or '', 'is_active': bool(instructor.is_active),
+            'upcoming_classes': (upcoming or {}).get(instructor_rules.name_key(instructor.name), 0)}
+
+
+def _gym_instructor_names(gym_id):
+    """Nombres de profesor de los horarios semanales y de las clases que vienen (las pasadas guardan nombres viejos)."""
+    since = local_now()
+    names = [r[0] for r in db.session.query(ClassRecurrenceRule.instructor)
+             .filter_by(gym_settings_id=gym_id, is_active=True).distinct()]
+    names += [r[0] for r in db.session.query(ClassSession.instructor)
+              .filter(ClassSession.gym_settings_id == gym_id, ClassSession.starts_at >= since).distinct()]
+    found = {}
+    for name in names:
+        if not instructor_rules.is_placeholder(name):
+            found.setdefault(instructor_rules.name_key(name), ' '.join(str(name).split()))
+    return found
+
+
+@app.route('/api/v1/admin/instructors', methods=['GET'])
+@jwt_required()
+def list_instructors():
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    rows = Instructor.query.filter_by(gym_settings_id=gym.id).order_by(Instructor.name).all()
+    now = local_now()
+    upcoming = {}
+    for (name,) in db.session.query(ClassSession.instructor).filter(
+            ClassSession.gym_settings_id == gym.id, ClassSession.is_active.is_(True),
+            ClassSession.starts_at >= now, ClassSession.starts_at < now + timedelta(days=7)):
+        key = instructor_rules.name_key(name)
+        upcoming[key] = upcoming.get(key, 0) + 1
+    known = {instructor_rules.name_key(i.name) for i in rows}
+    return jsonify({
+        'instructors': [_serialize_instructor(i, upcoming) for i in rows],
+        'without_profile': sorted(name for key, name in _gym_instructor_names(gym.id).items() if key not in known),
+        'suggested_specialties': list(instructor_rules.SUGGESTED_SPECIALTIES),
+    })
+
+
+@app.route('/api/v1/admin/instructors', methods=['POST'])
+@jwt_required()
+def create_instructor():
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    clean, errors = instructor_rules.validate_instructor(request.get_json(silent=True) or {})
+    if errors:
+        return jsonify({'success': False, 'error': next(iter(errors.values())), 'errors': errors,
+                        'code': 'validation_error'}), 400
+    key = instructor_rules.name_key(clean['name'])
+    if any(instructor_rules.name_key(i.name) == key for i in Instructor.query.filter_by(gym_settings_id=gym.id)):
+        return build_error_response('Ya hay una ficha con ese nombre', 409, 'conflict')
+    instructor = Instructor(gym_settings_id=gym.id, **clean)
+    db.session.add(instructor)
+    db.session.flush()
+    create_audit_log('instructor_created', 'instructor', instructor.id, actor_user_id=admin_user.id)
+    db.session.commit()
+    return jsonify({'success': True, 'instructor': _serialize_instructor(instructor)}), 201
+
+
+@app.route('/api/v1/admin/instructors/<int:instructor_id>', methods=['PUT'])
+@jwt_required()
+def update_instructor(instructor_id):
+    """Edita la ficha. Si cambia el nombre y rename_classes=true, también lo cambia en sus clases futuras y horarios."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    instructor = Instructor.query.filter_by(id=instructor_id, gym_settings_id=gym.id).first()
+    if not instructor:
+        return build_error_response('Profesor no encontrado', 404, 'not_found')
+    data = request.get_json(silent=True) or {}
+    clean, errors = instructor_rules.validate_instructor(data)
+    if errors:
+        return jsonify({'success': False, 'error': next(iter(errors.values())), 'errors': errors,
+                        'code': 'validation_error'}), 400
+    old_key, new_key = instructor_rules.name_key(instructor.name), instructor_rules.name_key(clean['name'])
+    if new_key != old_key and any(instructor_rules.name_key(i.name) == new_key
+                                  for i in Instructor.query.filter_by(gym_settings_id=gym.id)):
+        return build_error_response('Ya hay una ficha con ese nombre', 409, 'conflict')
+    renamed = 0
+    if new_key != old_key and data.get('rename_classes'):
+        now = local_now()
+        items = (ClassSession.query.filter(ClassSession.gym_settings_id == gym.id, ClassSession.starts_at >= now).all()
+                 + ClassRecurrenceRule.query.filter_by(gym_settings_id=gym.id).all())
+        for item in items:
+            if instructor_rules.name_key(item.instructor) == old_key:
+                item.instructor = clean['name']
+                renamed += 1
+    instructor.name, instructor.bio, instructor.specialties = clean['name'], clean['bio'], clean['specialties']
+    if 'is_active' in data:
+        instructor.is_active = bool(data.get('is_active'))
+    create_audit_log('instructor_updated', 'instructor', instructor.id, actor_user_id=admin_user.id,
+                     detail=f'renamed_classes={renamed}')
+    db.session.commit()
+    return jsonify({'success': True, 'instructor': _serialize_instructor(instructor), 'renamed_classes': renamed})
+
+
+@app.route('/api/v1/admin/instructors/<int:instructor_id>', methods=['DELETE'])
+@jwt_required()
+def delete_instructor(instructor_id):
+    """Borra solo la ficha: las clases conservan el nombre del profesor."""
+    admin_user, forbidden = require_admin_or_403()
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(admin_user)
+    instructor = Instructor.query.filter_by(id=instructor_id, gym_settings_id=gym.id).first()
+    if not instructor:
+        return build_error_response('Profesor no encontrado', 404, 'not_found')
+    db.session.delete(instructor)
+    create_audit_log('instructor_deleted', 'instructor', instructor_id, actor_user_id=admin_user.id)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
 def _holiday_sessions(holiday, active=True):
     """Clases del día del feriado que le corresponden (todas las sucursales o la suya) y que todavía no empezaron."""
     day_start = datetime.combine(holiday.date, datetime.min.time())
@@ -6359,6 +6499,7 @@ def get_gym_classes():
     class_sessions = query.order_by(ClassSession.starts_at.asc()).all()
 
     grouped = {}
+    profiles = instructor_profiles(settings.id) if settings else {}
     for session in class_sessions:
         date_key = session.starts_at.date().isoformat() if session.starts_at else None
         if not date_key:
@@ -6374,6 +6515,8 @@ def get_gym_classes():
             'type': session.class_type,
             'duration': 60,
             'instructor': session.instructor,
+            'instructor_specialties': list(getattr(profiles.get(instructor_rules.name_key(session.instructor)),
+                                                   'specialties', None) or []),
             'branch_id': session.branch_id,
             'branch_name': branch_names.get(session.branch_id),
             'spots': session.capacity,
@@ -7011,6 +7154,9 @@ def get_public_gym_settings(subdomain):
         'cancel_without_penalty_hours': max(int(settings.cancel_without_penalty_hours or 0), 0),
         'branches': [{'name': b.name, 'address': b.address or ''} for b in active_branches(settings.id)],
         'membership_types': _public_membership_types(settings.id),
+        'instructors': [{'name': i.name, 'specialties': list(i.specialties or []), 'bio': i.bio or ''}
+                        for i in Instructor.query.filter_by(gym_settings_id=settings.id, is_active=True)
+                        .order_by(Instructor.name)],
     })
 
 
