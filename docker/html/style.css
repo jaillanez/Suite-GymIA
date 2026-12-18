@@ -159,3 +159,8 @@ body {
 }
 .toggle-password:hover, .toggle-password:focus-visible { color: #1a5f66; background: rgba(26, 95, 102, 0.08); outline: none; }
 .toggle-password[aria-pressed="false"] .eye-slash { display: none; }
+
+/* En el celular el logo ya está en la tarjeta: la placa fija taparía los botones. */
+@media (max-width: 767px) {
+    .placa-logo { display: none; }
+}

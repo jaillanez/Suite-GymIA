@@ -242,12 +242,16 @@ function setupPasswordToggle() {
   });
 }
 
-/** «Ingresar con huella»: solo aparece si ya se activó en este celular o compu. */
+/**
+ * «Ingresar con huella»: solo aparece si ya se activó en este celular o compu. Al abrir la pantalla se pide la
+ * huella de una; si la persona la cancela (o el navegador exige tocar algo antes), queda el botón.
+ */
 function setupPasskeyLogin() {
   const button = document.getElementById("passkeyBtn");
   if (!button || !hasPasskeyHere()) return;
   button.hidden = false;
-  button.addEventListener("click", async () => {
+
+  const tryPasskey = async (automatic) => {
     const errorMsg = document.getElementById("errorMsg");
     const successMsg = document.getElementById("successMsg");
     errorMsg.style.display = "none";
@@ -261,10 +265,18 @@ function setupPasskeyLogin() {
       return;
     }
     if (result.error) showMessage(errorMsg, result.error);
-    // Canceló o el celular no encontró la huella (por ejemplo, la borró del teléfono).
-    if (result.cancelled) showMessage(errorMsg, "No se usó la huella. Probá de nuevo o entrá con tu usuario y contraseña.");
+    // Canceló o el celular no encontró la huella (por ejemplo, la borró del teléfono). Al abrir la pantalla
+    // no se muestra nada: la persona puede tocar el botón o escribir su clave.
+    if (result.cancelled && !automatic) {
+      showMessage(errorMsg, "No se usó la huella. Probá de nuevo o entrá con tu usuario y contraseña.");
+    }
     if (!hasPasskeyHere()) button.hidden = true;
-  });
+  };
+
+  button.addEventListener("click", () => tryPasskey(false));
+  // Registro de cuenta nueva o «olvidé mi clave»: ahí no se pide la huella sola.
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("mode") !== "register") tryPasskey(true);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
