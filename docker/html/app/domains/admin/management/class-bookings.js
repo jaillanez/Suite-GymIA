@@ -35,8 +35,34 @@ export function describeAffected({ affected = [], credits_refunded: refunded = 0
   return `${refunded === 1 ? "Se devolvió 1 clase" : `Se devolvieron ${refunded} clases`}. Avisales a: ${[...people.values()].join(", ")}.`;
 }
 
+/** Minutos que se considera «en curso» una clase que ya empezó (no hay duración cargada). */
+const IN_PROGRESS_MINUTES = 60;
+
+/** "aaaa-mm-ddThh:mm" (hora local del gimnasio) a Date local, sin pasar por UTC. */
+function localDate(naive) {
+  const [date, time = "00:00"] = naive.split("T");
+  const [y, m, d] = date.split("-").map(Number);
+  const [hh, mm] = time.split(":").map(Number);
+  return new Date(y, m - 1, d, hh, mm);
+}
+
 /**
- * Sección "Turnos" del admin: anotados de cada clase, anotar y anular por el alumno.
+ * La clase que conviene tener abierta al entrar hoy: la que está en curso (empezó hace menos de una hora)
+ * o, si no, la próxima del día. Otros días no se abre ninguna sola.
+ */
+export function defaultOpenSession(list, isToday, now = new Date()) {
+  if (!isToday || !list.length) return null;
+  const sorted = [...list].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+  const running = sorted.filter((s) => {
+    const start = localDate(s.starts_at);
+    return start <= now && now - start < IN_PROGRESS_MINUTES * 60000;
+  }).pop();
+  return (running || sorted.find((s) => localDate(s.starts_at) > now))?.id ?? null;
+}
+
+/**
+ * Sección "Turnos" del admin: el día compacto (una línea por clase) y, al tocar una clase, sus anotados
+ * para tomar asistencia, anotar y anular. Hoy se abre sola la clase en curso o la próxima.
  * @param {{ apiCall: Function }} deps
  */
 export function createClassBookingsHandlers({ apiCall }) {
@@ -48,6 +74,19 @@ export function createClassBookingsHandlers({ apiCall }) {
   let sessions = [];
   let dialog = null;
   let requestId = 0;
+  let openIds = new Set();
+  let autoOpenFor = null; // día y sucursal para los que ya se abrió la clase próxima
+
+  const visibleSessions = () => sessions.filter((s) => !branchId || !s.branch_id || String(s.branch_id) === branchId);
+
+  /** Al cambiar de día o de sucursal se arranca de cero y se abre sola la clase en curso o la próxima. */
+  function applyDefaultOpen() {
+    const key = `${day}|${branchId}`;
+    if (autoOpenFor === key) return;
+    autoOpenFor = key;
+    const id = defaultOpenSession(visibleSessions(), day === today);
+    openIds = new Set(id ? [id] : []);
+  }
 
   const root = () => document.getElementById("admin-bookings");
 
@@ -59,6 +98,7 @@ export function createClassBookingsHandlers({ apiCall }) {
     // Recepción de una sucursal ya recibe solo sus clases: no hay sucursal para elegir.
     branches = staffBranchId() ? [] : (branchesResponse?.branches || []).filter((branch) => branch.is_active !== false);
     if (!branches.some((branch) => String(branch.id) === branchId)) branchId = "";
+    autoOpenFor = null; // al volver a la sección, se abre de nuevo la clase en curso o la próxima
     await loadDay();
   }
 
@@ -72,11 +112,12 @@ export function createClassBookingsHandlers({ apiCall }) {
     }
     ({ sessions, today } = response);
     day = response.date;
+    applyDefaultOpen();
     render(message);
   }
 
   function render(message) {
-    const visible = sessions.filter((s) => !branchId || !s.branch_id || String(s.branch_id) === branchId);
+    const visible = visibleSessions();
     const [y, m, d] = day.split("-").map(Number);
     const title = new Date(y, m - 1, d).toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
     const monday = weekStart(day);
@@ -117,7 +158,7 @@ export function createClassBookingsHandlers({ apiCall }) {
       </div>
       <h4 style="font-size:15px; margin-bottom:8px;">${escapeHtml(title[0].toUpperCase() + title.slice(1))}${day === today ? " (hoy)" : ""}</h4>
       <div data-role="message" role="status" aria-live="polite" style="font-size:13px; margin-bottom:10px;"></div>
-      <div style="display:grid; gap:14px;">
+      <div style="display:grid; gap:10px;">
         ${visible.length ? visible.map(renderSession).join("") : '<p style="color:var(--text-muted); font-size:13px;">No hay clases este día.</p>'}
       </div>`;
     bind();
@@ -125,26 +166,47 @@ export function createClassBookingsHandlers({ apiCall }) {
   }
 
   function renderSession(session) {
-    const free = Math.max(session.capacity - session.bookings.length, 0);
-    const details = [session.instructor, session.room, session.branch_name && `📍 ${session.branch_name}`].filter(Boolean).join(" · ");
+    const booked = session.bookings.length;
+    const free = Math.max(session.capacity - booked, 0);
+    // La sala suele llamarse como la sucursal: no repetirla.
+    const room = session.room && session.room !== session.branch_name ? session.room : null;
+    const details = [session.instructor, room, session.branch_name && `📍 ${session.branch_name}`].filter(Boolean).join(" · ");
     const canBook = day >= today;
+    const open = openIds.has(session.id);
+    const color = fillColor(booked, session.capacity);
+    const waiting = session.waitlist.length;
+    const marked = session.started ? session.bookings.filter((b) => b.attended !== null && b.attended !== undefined).length : 0;
+    const status = [
+      free ? `${free} ${free === 1 ? "libre" : "libres"}` : "Completa",
+      waiting && `${waiting} en espera`,
+      session.started && booked && `asistencia ${marked}/${booked}`,
+    ].filter(Boolean).join(" · ");
     return `
-      <section data-session="${session.id}" style="padding:14px; border:1px solid var(--border); border-radius:12px;">
-        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; align-items:flex-start;">
-          <div>
-            <div style="font-weight:700; font-size:15px;">${escapeHtml(session.starts_at.slice(11, 16))} · ${escapeHtml(session.class_type)}</div>
-            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">${escapeHtml(details)}</div>
-          </div>
-          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-            <span style="font-size:13px; font-weight:700; color:${fillColor(session.bookings.length, session.capacity)};">${session.bookings.length}/${session.capacity} · ${free ? `${free} ${free === 1 ? "libre" : "libres"}` : "Completa"}</span>
-            ${canBook ? `<button type="button" data-action="open-book" style="${BTN_SECONDARY}">+ Anotar alumno</button>` : ""}
-            ${session.started ? "" : `<button type="button" data-action="suspend" style="${BTN_SECONDARY} color:var(--danger);">Suspender clase</button>`}
-          </div>
-        </div>
-        <div style="margin-top:10px;">${seatDots(session.bookings.length, session.capacity)}</div>
-        <div data-role="picker"></div>
-        ${renderPeople(session.bookings, session.started) || '<p style="font-size:13px; color:var(--text-muted); margin-top:10px;">Sin anotados.</p>'}
-        ${session.waitlist.length ? `<div style="font-size:12px; font-weight:700; color:var(--orange); margin-top:12px;">Lista de espera</div>${renderPeople(session.waitlist)}` : ""}
+      <section data-session="${session.id}" style="min-width:0; overflow:hidden; border:1px solid ${open ? "var(--teal)" : "var(--border)"}; border-left:5px solid ${color}; border-radius:12px; background:var(--card); ${session.started && !open ? "opacity:0.75;" : ""}">
+        <button type="button" data-action="toggle" aria-expanded="${open}" aria-controls="session-body-${session.id}"
+          style="all:unset; box-sizing:border-box; width:100%; cursor:pointer; padding:12px; display:flex; gap:10px; align-items:center;">
+          <span style="font-weight:800; font-size:17px; flex:none;">${escapeHtml(session.starts_at.slice(11, 16))}</span>
+          <span style="flex:1; min-width:0;">
+            <span style="display:block; font-weight:700; font-size:15px;">${escapeHtml(session.class_type)}</span>
+            <span style="display:block; font-size:12px; color:var(--text-muted); margin:2px 0 6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(details)}</span>
+            ${seatDots(booked, session.capacity)}
+          </span>
+          <span style="text-align:right; flex:none; max-width:96px;">
+            <span style="display:block; font-weight:800; font-size:16px; color:${color};">${booked}/${session.capacity}</span>
+            <span style="display:block; font-size:11px; color:var(--text-muted);">${escapeHtml(status)}</span>
+          </span>
+          <span aria-hidden="true" style="flex:none; font-size:14px; color:var(--text-muted); transform:rotate(${open ? 90 : 0}deg); transition:transform .15s;">›</span>
+        </button>
+        ${open ? `
+          <div id="session-body-${session.id}" style="padding:0 14px 14px;">
+            <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end;">
+              ${canBook ? `<button type="button" data-action="open-book" style="${BTN_SECONDARY}">+ Anotar alumno</button>` : ""}
+              ${session.started ? "" : `<button type="button" data-action="suspend" style="${BTN_SECONDARY} color:var(--danger);">Suspender clase</button>`}
+            </div>
+            <div data-role="picker"></div>
+            ${renderPeople(session.bookings, session.started) || '<p style="font-size:13px; color:var(--text-muted); margin-top:10px;">Sin anotados.</p>'}
+            ${waiting ? `<div style="font-size:12px; font-weight:700; color:var(--orange); margin-top:12px;">Lista de espera</div>${renderPeople(session.waitlist)}` : ""}
+          </div>` : ""}
       </section>`;
   }
 
@@ -192,10 +254,17 @@ export function createClassBookingsHandlers({ apiCall }) {
     root().querySelector("#bookings-day").addEventListener("change", (event) => goTo(event.target.value));
     root().querySelector("#bookings-branch")?.addEventListener("change", (event) => {
       branchId = event.target.value;
+      applyDefaultOpen();
       render();
     });
     root().querySelectorAll("[data-session]").forEach((card) => {
       const session = sessions.find((s) => s.id === Number(card.dataset.session));
+      card.querySelector('[data-action="toggle"]').addEventListener("click", () => {
+        if (openIds.has(session.id)) openIds.delete(session.id);
+        else openIds.add(session.id);
+        render();
+        root().querySelector(`[data-session="${session.id}"] [data-action="toggle"]`)?.focus();
+      });
       card.querySelector('[data-action="open-book"]')?.addEventListener("click", () => openPicker(card, session));
       card.querySelector('[data-action="suspend"]')?.addEventListener("click", (event) => suspend(event.currentTarget, session));
       card.querySelectorAll('[data-action="attendance"]').forEach((button) => button.addEventListener("click", () => {
