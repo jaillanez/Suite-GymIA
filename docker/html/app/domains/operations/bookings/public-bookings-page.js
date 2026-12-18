@@ -6,6 +6,7 @@ import { setupInstallableApp } from "../../../infrastructure/pwa/installable-app
 import { disablePushForAccount, enablePush, pushEnabled, pushSupport } from "../../../infrastructure/pwa/push-notifications.js";
 import { dismissPasskeyCard, forgetPasskey, hasPasskeyHere, passkeyAvailableHere, passkeyCardDismissed, passkeyIdsHere, registerPasskey } from "../../../infrastructure/auth/passkeys.js";
 import { renewSessionIfNeeded } from "../../../infrastructure/http/session-renewal.js";
+import { dismissFirstVisit, firstVisitDismissed, renderFirstVisit } from "./first-visit.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
 
@@ -16,6 +17,9 @@ let currentSubdomain = "fitcenter";
 let selectedDate = "";
 let selectedClassType = "all";
 let selectedBranchId = "";
+/** Días que la alumna abrió en la lista (se mantienen al refrescar después de reservar). */
+const openDays = new Set();
+let openDaysTouched = false;
 let activeSupportConversationId = null;
 let supportPollTimer = null;
 let supportPollInFlight = false;
@@ -32,6 +36,7 @@ function renderClasses() {
   const hasTypeFilter = selectedClassType !== "all";
 
   let html = "";
+  let firstDay = true;
   (classesData?.classes || []).forEach((dayData) => {
     // New API shape: [{ date: 'YYYY-MM-DD', classes: [...] }]
     const dateIso = String(dayData?.date || "");
@@ -56,13 +61,24 @@ function renderClasses() {
     const headerLabel = formatClassesHeaderLabel(dateIso);
     const isToday = Boolean(dateIso) && dateIso === todayIso;
 
+    // Cada día plegado: fecha, horario y lugares libres; al tocarlo se ven las clases.
+    const free = filteredClasses.reduce((sum, item) => sum + Math.max(Number(item.available) || 0, 0), 0);
+    const hours = filteredClasses.length > 1
+      ? `${filteredClasses[0].time} a ${filteredClasses[filteredClasses.length - 1].time}`
+      : filteredClasses[0].time;
+    const open = selectedDate ? true : openDaysTouched ? openDays.has(dateIso) : firstDay;
+    if (open && !openDaysTouched) openDays.add(dateIso);
+    firstDay = false;
     html += `
-      <div class="day-card">
-        <div class="day-header" style="${isToday ? "background:var(--secondary)" : ""}">
-          ${headerLabel}${isToday ? " (Hoy)" : ""}
-        </div>
+      <details class="day-card" data-day="${escapeHtml(dateIso)}" ${open ? "open" : ""}>
+        <summary class="day-header" style="${isToday ? "background:var(--secondary)" : ""}">
+          <span class="day-title">${escapeHtml(headerLabel)}${isToday ? " (Hoy)" : ""}
+            <small>${filteredClasses.length === 1 ? "1 clase" : `${filteredClasses.length} clases`} · ${escapeHtml(hours)}</small></span>
+          <span class="day-free${free ? "" : " full"}">${free ? `${free} ${free === 1 ? "libre" : "libres"}` : "Completo"}</span>
+          <span class="day-chevron" aria-hidden="true">›</span>
+        </summary>
         ${filteredClasses.map((classItem) => renderClassItem(classItem, dateIso)).join("")}
-      </div>
+      </details>
     `;
   });
 
@@ -72,6 +88,14 @@ function renderClasses() {
 
   container.innerHTML =
     html || "<p style='text-align:center; color:var(--text-muted); padding:40px;'>No hay clases para los filtros seleccionados</p>";
+  container.querySelectorAll("details.day-card").forEach((day) => day.addEventListener("toggle", () => {
+    if (selectedDate) return;
+    if (!openDaysTouched) {
+      openDaysTouched = true;
+    }
+    if (day.open) openDays.add(day.dataset.day);
+    else openDays.delete(day.dataset.day);
+  }));
   renderNextClasses();
 }
 
@@ -97,6 +121,12 @@ function specialtyChips(specialties) {
   return list.length ? `<div class="spec-chips">${list.map((s) => `<span class="spec-chip">${escapeHtml(s)}</span>`).join("")}</div>` : "";
 }
 
+/** En la lista de clases, las especialidades van en un solo renglón para no alargar cada clase. */
+function specialtyLine(specialties) {
+  const list = Array.isArray(specialties) ? specialties.filter(Boolean) : [];
+  return list.length ? `<div class="spec-line">${escapeHtml(list.join(" · "))}</div>` : "";
+}
+
 function renderClassItem(classItem, dateIso) {
   const [label, tone] = spotsLabel(classItem.available, classItem.spots);
   const details = [classItem.instructor, classItem.duration ? `${classItem.duration} min` : null,
@@ -108,7 +138,7 @@ function renderClassItem(classItem, dateIso) {
         <div class="class-details">
           <h4>${escapeHtml(classItem.type)}</h4>
           <p>${escapeHtml(details)}</p>
-          ${specialtyChips(classItem.instructor_specialties)}
+          ${specialtyLine(classItem.instructor_specialties)}
           ${seatBar(classItem.available, classItem.spots)}
           <span class="spots ${tone}">${escapeHtml(label)}</span>
         </div>
@@ -719,6 +749,15 @@ async function renderMemberNudges(user) {
     return;
   }
   const parts = [];
+  if (!user.has_intake && !firstVisitDismissed(user)) {
+    parts.push(`
+      <div class="nudge first-visit">
+        <p><strong>👋 ¿Es tu primera vez?</strong>
+        Contestá 5 preguntas y te recomendamos con qué profe empezar, cuántas veces venir y clases con lugar.</p>
+        <button type="button" data-nudge="first-visit">Empezar</button>
+        <button type="button" class="link" data-nudge="first-visit-dismiss">Ahora no</button>
+      </div>`);
+  }
   const toUse = user.classes_to_use;
   if (toUse?.urgent) {
     const until = toUse.until.split("-").reverse().slice(0, 2).join("/");
@@ -765,6 +804,11 @@ async function renderMemberNudges(user) {
   }
 
   box.innerHTML = parts.join("");
+  box.querySelector('[data-nudge="first-visit"]')?.addEventListener("click", () => openReservationFeature("primera"));
+  box.querySelector('[data-nudge="first-visit-dismiss"]')?.addEventListener("click", (event) => {
+    dismissFirstVisit(user);
+    event.currentTarget.closest(".nudge")?.remove();
+  });
   box.querySelector('[data-nudge="passkey"]')?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     const card = button.closest(".nudge");
@@ -1557,7 +1601,15 @@ async function renderCuentaFeature() {
       <li><span>${escapeHtml(shortDate(p.paid_on))} · ${escapeHtml(p.description || PAYMENT_METHODS[p.method] || p.method)}</span>
       <strong>${escapeHtml(formatMoney(p.amount))}</strong></li>`).join("")}</ul>` : '<p class="feature-note">Todavía no hay pagos registrados.</p>'}</div>`;
 
-  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${paymentsHtml}<div id="account-passkeys"></div>`);
+  const firstVisit = `
+    <div class="account-section"><h4>Primera visita</h4>
+      <p class="feature-note">${currentUser?.has_intake
+        ? "Tus respuestas sobre objetivo, molestias y horarios, y la recomendación de profe y clases."
+        : "Contestá 5 preguntas y te recomendamos profe, cuántas veces venir y clases con lugar."}</p>
+      <button type="button" class="account-link-btn" id="account-first-visit">${currentUser?.has_intake ? "Ver mi recomendación" : "Empezar"}</button>
+    </div>`;
+  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${firstVisit}${paymentsHtml}<div id="account-passkeys"></div>`);
+  document.getElementById("account-first-visit")?.addEventListener("click", () => openReservationFeature("primera"));
   renderPasskeySection();
 
   const select = document.getElementById("account-plan");
@@ -1608,6 +1660,15 @@ async function openReservationFeature(feature, triggerButton) {
   }
   if (feature === "cuenta") {
     await renderCuentaFeature();
+    return;
+  }
+  if (feature === "primera") {
+    await renderFirstVisit({
+      render: renderFeaturePanel,
+      subdomain: currentSubdomain,
+      onBooked: () => refreshClassesAfterBooking(),
+      onChanged: () => { if (currentUser) currentUser.has_intake = true; },
+    });
     return;
   }
   await renderTurnosFeature();

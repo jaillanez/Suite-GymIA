@@ -44,6 +44,7 @@ import passkeys as passkey_rules
 import promo as promo_rules
 import holidays as holiday_rules
 import instructors as instructor_rules
+import intake as intake_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -660,6 +661,28 @@ class Instructor(db.Model):
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class MemberIntake(db.Model):
+    """Respuestas de «Primera visita»: objetivo, molestias, experiencia, edad y horario. Una por alumna.
+    Son datos de salud: solo los ven la alumna y el estudio (no van al asistente ni a terceros)."""
+    __tablename__ = 'member_intakes'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    goal = db.Column(db.String(30), nullable=False)
+    conditions = db.Column(db.JSON, nullable=False, default=list)
+    experience = db.Column(db.String(30), nullable=False)
+    age_range = db.Column(db.String(30), nullable=False)
+    preferred_times = db.Column(db.JSON, nullable=False, default=list)
+    notes = db.Column(db.String(300))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def answers(self):
+        return {'goal': self.goal, 'conditions': list(self.conditions or []), 'experience': self.experience,
+                'age_range': self.age_range, 'preferred_times': list(self.preferred_times or []),
+                'notes': self.notes or ''}
 
 
 class StudioHoliday(db.Model):
@@ -2184,7 +2207,9 @@ def get_current_user():
         'target_weight': user.target_weight,
         'height': user.height,
         'branch_id': user.branch_id,
-        'role': user.role or 'cliente'
+        'role': user.role or 'cliente',
+        'has_intake': (user.role or 'cliente') == 'cliente'
+                      and db.session.query(MemberIntake.id).filter_by(user_id=user.id).first() is not None,
     })
 
 
@@ -5263,6 +5288,131 @@ def delete_instructor(instructor_id):
     create_audit_log('instructor_deleted', 'instructor', instructor_id, actor_user_id=admin_user.id)
     db.session.commit()
     return jsonify({'success': True})
+
+
+def _intake_recommendation(user, gym, answers):
+    """Profes que mejor encajan con las respuestas, consejos y hasta tres clases con lugar para empezar."""
+    teachers = [{'name': i.name, 'specialties': list(i.specialties or []), 'bio': i.bio or ''}
+                for i in instructor_profiles(gym.id).values()]
+    ranked = intake_rules.rank_instructors(answers, teachers)
+    now = local_now()
+    query = ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym.id, ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= now + intake_rules.RECOMMEND_MIN_LEAD,
+        ClassSession.starts_at <= now + intake_rules.RECOMMEND_AHEAD)
+    branch_condition = visible_branch_filter(user, gym)
+    if branch_condition is not None:
+        query = query.filter(branch_condition)
+    sessions = query.order_by(ClassSession.starts_at).all()
+    ids = [s.id for s in sessions] or [0]
+    active = ('confirmed', 'waitlist')
+    booked = {r[0] for r in db.session.query(ClassBooking.session_id).filter(
+        ClassBooking.session_id.in_(ids), ClassBooking.user_id == user.id, ClassBooking.status.in_(active))}
+    if user.email:
+        booked |= {r[0] for r in db.session.query(PublicClassBooking.session_id).filter(
+            PublicClassBooking.session_id.in_(ids), PublicClassBooking.client_email == user.email,
+            PublicClassBooking.status.in_(active))}
+    taken = {}
+    for model in (ClassBooking, PublicClassBooking):
+        for session_id, count in (db.session.query(model.session_id, db.func.count(model.id))
+                                  .filter(model.session_id.in_(ids), model.status == 'confirmed')
+                                  .group_by(model.session_id)):
+            taken[session_id] = taken.get(session_id, 0) + count
+    candidates = [{'session_id': s.id, 'starts_at': s.starts_at, 'instructor': s.instructor, 'booked': s.id in booked,
+                   'free': max(int(s.capacity or 0) - taken.get(s.id, 0), 0)} for s in sessions]
+    chosen, time_ok = intake_rules.recommend_classes(answers, ranked, candidates, now)
+    by_id = {s.id: s for s in sessions}
+    branch_names = {b.id: b.name for b in active_branches(gym.id)} if len(active_branches(gym.id)) > 1 else {}
+    return {
+        'instructors': [{k: t[k] for k in ('name', 'specialties', 'bio', 'matched')} for t in ranked[:2]],
+        'advice': intake_rules.advice(answers),
+        'time_matched': time_ok,
+        'classes': [{
+            'session_id': c['session_id'],
+            'class_type': by_id[c['session_id']].class_type,
+            'instructor': c['instructor'],
+            'branch_name': branch_names.get(by_id[c['session_id']].branch_id),
+            'when': recovery_rules.when_label(c['starts_at'], now.date()),
+            'free': c['free'],
+        } for c in chosen],
+    }
+
+
+def _intake_payload(user, gym, row):
+    return {
+        'questions': [{**q, 'options': [{'value': k, 'label': v} for k, v in q['options'].items()]}
+                      for q in intake_rules.QUESTIONS],
+        'answers': row.answers() if row else None,
+        'recommendation': _intake_recommendation(user, gym, row.answers()) if row else None,
+    }
+
+
+def _intake_member_and_gym():
+    user = get_authenticated_user()
+    if not user or (user.role or 'cliente') != 'cliente':
+        return None, None, build_error_response('Solo para alumnas', 403, 'forbidden')
+    gym = get_gym_settings_for_user(user)
+    if not gym:
+        return None, None, build_error_response('No estás en ningún estudio', 400, 'gym_not_configured')
+    return user, gym, None
+
+
+@app.route('/api/me/intake', methods=['GET'])
+@jwt_required()
+def get_my_intake():
+    """«Primera visita»: las preguntas, lo que ya contestó y la recomendación."""
+    user, gym, error = _intake_member_and_gym()
+    if error:
+        return error
+    return jsonify(_intake_payload(user, gym, MemberIntake.query.filter_by(user_id=user.id).first()))
+
+
+@app.route('/api/me/intake', methods=['POST', 'PUT'])
+@jwt_required()
+def save_my_intake():
+    user, gym, error = _intake_member_and_gym()
+    if error:
+        return error
+    clean, errors = intake_rules.validate_intake(request.get_json(silent=True) or {})
+    if errors:
+        return jsonify({'success': False, 'error': next(iter(errors.values())), 'errors': errors,
+                        'code': 'validation_error'}), 400
+    row = MemberIntake.query.filter_by(user_id=user.id).first()
+    if not row:
+        row = MemberIntake(user_id=user.id, gym_settings_id=gym.id)
+        db.session.add(row)
+    row.gym_settings_id = gym.id
+    for key, value in clean.items():
+        setattr(row, key, value)
+    row.notes = clean['notes'] or None
+    create_audit_log('intake_saved', 'user', entity_id=user.id, actor_user_id=user.id)
+    db.session.commit()
+    return jsonify({'success': True, **_intake_payload(user, gym, row)})
+
+
+@app.route('/api/me/intake', methods=['DELETE'])
+@jwt_required()
+def delete_my_intake():
+    """La alumna puede borrar sus respuestas cuando quiera."""
+    user, _gym, error = _intake_member_and_gym()
+    if error:
+        return error
+    MemberIntake.query.filter_by(user_id=user.id).delete()
+    create_audit_log('intake_deleted', 'user', entity_id=user.id, actor_user_id=user.id)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/intake', methods=['GET'])
+@jwt_required()
+def get_member_intake(member_id):
+    """Lo que contestó la alumna en «Primera visita», para el estudio y sus profes."""
+    _admin, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    row = MemberIntake.query.filter_by(user_id=member.id).first()
+    return jsonify({'intake': {**intake_rules.summary(row.answers()),
+                               'updated_at': row.updated_at.isoformat() if row.updated_at else None} if row else None})
 
 
 def _holiday_sessions(holiday, active=True):

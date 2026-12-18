@@ -152,6 +152,8 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
           </div>
         </form>
 
+        <div data-role="intake"></div>
+
         ${renderMembership(member)}
 
         ${renderPayments(member)}
@@ -179,7 +181,30 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     bindMembershipForm(member);
     bindPlanActions(member);
     bindPayments(member);
+    loadIntake(member);
     box.querySelector("#member-field-name")?.focus();
+  }
+
+  /** Lo que contestó en «Primera visita»: objetivo, molestias, experiencia, edad y horario. */
+  async function loadIntake(member) {
+    const response = await apiCall(`/v1/admin/members/${encodeURIComponent(member.id)}/intake`);
+    const slot = ensureDialog().querySelector('[data-role="intake"]');
+    const intake = response?.intake;
+    if (!slot || !intake) return;
+    const row = (label, value) => value ? `<div><span style="color:var(--text-muted);">${label}:</span> ${escapeHtml(value)}</div>` : "";
+    const conditions = intake.conditions.length ? intake.conditions.join(", ") : "";
+    slot.innerHTML = `
+      <div style="${SECTION}${intake.careful ? " border-color:var(--orange, #e68a00);" : ""}">
+        <h4 style="font-size:14px;">🩺 Primera visita ${intake.careful ? '<span style="font-size:11px; color:var(--orange, #e68a00); font-weight:700;">· consultar con el médico</span>' : ""}</h4>
+        <div style="display:grid; gap:4px; font-size:13px; margin-top:8px;">
+          ${row("Objetivo", intake.goal)}
+          ${row("A tener en cuenta", conditions)}
+          ${row("Experiencia", intake.experience)}
+          ${row("Edad", intake.age_range)}
+          ${row("Horario", intake.preferred_times.join(", "))}
+          ${row("Comentario", intake.notes)}
+        </div>
+      </div>`;
   }
 
   function renderMembership(member) {
