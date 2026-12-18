@@ -120,6 +120,16 @@ class SuggestNextClassTests(unittest.TestCase):
         chosen, times = recovery.suggest_next_class(history, upcoming, self.NOW)
         self.assertEqual((chosen['session_id'], times), (3, 2))
 
+    def test_holiday_weeks_are_skipped(self):
+        # 25/12 y 1/1 suspendidos (no vienen en upcoming): la sugerencia es el viernes 8/1, dentro del alcance.
+        fri = datetime(2026, 12, 18, 16, 0)
+        history = [{'starts_at': fri, 'class_type': 'Reformer', 'branch_id': 1}]
+        next_open = datetime(2027, 1, 8, 16, 0)
+        self.assertLessEqual(next_open, self.NOW + recovery.SUGGEST_AHEAD)
+        chosen, _ = recovery.suggest_next_class(history, [self.cls(1, fri, booked=True), self.cls(2, next_open)],
+                                                self.NOW)
+        self.assertEqual(chosen['session_id'], 2)
+
     def test_no_history_or_too_soon(self):
         self.assertIsNone(recovery.suggest_next_class([], [self.cls(1, datetime(2026, 12, 18, 16, 0))], self.NOW))
         soon = datetime(2026, 12, 17, 10, 30)

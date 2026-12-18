@@ -128,7 +128,7 @@ def is_last_paid_class(credit_source, credits_left, unlimited, upcoming_credits)
 
 # Próxima clase sugerida: cuánto historial mirar, hasta cuándo buscar y con cuánta anticipación.
 SUGGEST_LOOKBACK = timedelta(weeks=8)
-SUGGEST_AHEAD = timedelta(days=14)
+SUGGEST_AHEAD = timedelta(days=35)  # alcanza a saltar dos semanas de feriados (Navidad y Año Nuevo)
 SUGGEST_MIN_LEAD = timedelta(hours=1)
 _WEEKDAYS = ('lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados', 'domingos')
 
