@@ -2,6 +2,7 @@ import { setToken } from "../../../core/auth/session.js";
 import { applyBrand } from "../../../core/brand.js";
 import { apiPublicCall } from "../../../infrastructure/http/api-client.js";
 import { escapeHtml } from "../../../core/security/html.js";
+import { hasPasskeyHere, loginWithPasskey } from "../../../infrastructure/auth/passkeys.js";
 
 function getPostAuthRedirect() {
   const params = new URLSearchParams(window.location.search);
@@ -241,8 +242,34 @@ function setupPasswordToggle() {
   });
 }
 
+/** «Ingresar con huella»: solo aparece si ya se activó en este celular o compu. */
+function setupPasskeyLogin() {
+  const button = document.getElementById("passkeyBtn");
+  if (!button || !hasPasskeyHere()) return;
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    const errorMsg = document.getElementById("errorMsg");
+    const successMsg = document.getElementById("successMsg");
+    errorMsg.style.display = "none";
+    button.disabled = true;
+    const result = await loginWithPasskey().catch(() => ({ error: "No se pudo entrar con la huella" }));
+    button.disabled = false;
+    if (result.token) {
+      setToken(result.token);
+      showMessage(successMsg, "✓ Listo");
+      window.location.href = getPostAuthRedirect();
+      return;
+    }
+    if (result.error) showMessage(errorMsg, result.error);
+    // Canceló o el celular no encontró la huella (por ejemplo, la borró del teléfono).
+    if (result.cancelled) showMessage(errorMsg, "No se usó la huella. Probá de nuevo o entrá con tu usuario y contraseña.");
+    if (!hasPasskeyHere()) button.hidden = true;
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   applyBrand();
   setupPasswordToggle();
+  setupPasskeyLogin();
   init();
 });

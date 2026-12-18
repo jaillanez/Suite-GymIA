@@ -14,6 +14,9 @@
         .error-msg { color: #ff6b6b; font-size: 13px; margin-top: 8px; text-align: center; display: none; }
         .success-msg { color: #4ecdc4; font-size: 13px; margin-top: 8px; text-align: center; display: none; }
         .loading { opacity: 0.6; pointer-events: none; }
+        .btn-passkey { width: 100%; margin-top: 12px; padding: 12px; border-radius: 30px; border: 2px solid #1a5f66; background: #fff; color: #1a5f66; font-size: 15px; font-weight: 700; cursor: pointer; display: flex; justify-content: center; align-items: center; gap: 8px; }
+        .btn-passkey[hidden] { display: none; }
+        .btn-passkey:disabled { opacity: 0.6; cursor: wait; }
     </style>
 </head>
 <body>
@@ -43,6 +46,10 @@
                     <span class="arrow">→</span>
                 </button>
             </form>
+            <button type="button" class="btn-passkey" id="passkeyBtn" hidden>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 11v3m-4.5-5.5A6 6 0 0 1 18 12v1.5M6 12a6 6 0 0 0 .5 2.5M9 12a3 3 0 0 1 6 0v2.5a9 9 0 0 1-1.2 4.5M9.5 21A12 12 0 0 0 12 14.5M5.2 6.2A9 9 0 0 1 21 12v1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span>Ingresar con huella</span>
+            </button>
             <div class="footer-links">
                 <a href="#" onclick="forgotPassword(); return false;">¿Olvidaste tu contraseña?</a>
                 <a href="#" onclick="showRegister(); return false;">Crear cuenta nueva</a>

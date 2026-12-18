@@ -39,6 +39,11 @@ import assistant as assistant_rules
 import overview as overview_rules
 import push as push_service
 import recovery as recovery_rules
+import passkeys as passkey_rules
+import webauthn
+from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
+from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
+                                      PublicKeyCredentialDescriptor, ResidentKeyRequirement, UserVerificationRequirement)
 from pwa import build_web_manifest
 from booking_rules import booking_error, can_cancel_without_penalty, local_now, to_local_naive
 from membership_types import (
@@ -489,6 +494,31 @@ class PushKeys(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class PasskeyCredential(db.Model):
+    """Llave de acceso de un celular o compu: permite entrar con huella, cara, patrón o PIN sin escribir la clave."""
+    __tablename__ = 'passkey_credentials'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    credential_id = db.Column(db.String(1400), nullable=False, unique=True)  # base64url
+    public_key = db.Column(db.LargeBinary, nullable=False)
+    sign_count = db.Column(db.Integer, nullable=False, default=0)
+    transports = db.Column(db.String(120))
+    label = db.Column(db.String(60))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    last_used_at = db.Column(db.DateTime)
+
+
+class WebAuthnChallenge(db.Model):
+    """Pedido de huella pendiente. Se usa una sola vez y vence a los pocos minutos (sirve con varios workers)."""
+    __tablename__ = 'webauthn_challenges'
+    id = db.Column(db.String(64), primary_key=True)
+    purpose = db.Column(db.String(10), nullable=False)  # register | login
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    challenge = db.Column(db.String(200), nullable=False)
+    client_ip = db.Column(db.String(64), index=True)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+
+
 class CashClosure(db.Model):
     """Cierre de caja de un día (por sucursal si el gimnasio separa las cajas). Después no se cargan ni anulan movimientos de ese día."""
     __tablename__ = 'cash_closures'
@@ -705,6 +735,10 @@ def ensure_schema_updates():
         db.session.execute(text('ALTER TABLE push_subscriptions DROP CONSTRAINT IF EXISTS push_subscriptions_endpoint_key'))
         db.session.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_push_subscription_user_endpoint '
                                 'ON push_subscriptions (user_id, endpoint)'))
+        db.session.commit()
+    challenge_columns = {col['name'] for col in inspector.get_columns('webauthn_challenges')}
+    if 'client_ip' not in challenge_columns:
+        db.session.execute(text('ALTER TABLE webauthn_challenges ADD COLUMN client_ip VARCHAR(64)'))
         db.session.commit()
     user_columns = {col['name'] for col in inspector.get_columns('users')}
     if 'gym_settings_id' not in user_columns:
@@ -1735,8 +1769,11 @@ def issue_token(user):
 
 
 def revoke_sessions(user):
-    """Cierra las sesiones abiertas del usuario en todos los dispositivos."""
+    """Cierra las sesiones abiertas del usuario en todos los dispositivos, y borra sus llaves de huella: después
+    de cambiar la clave o perder el acceso, ningún celular viejo puede volver a entrar sin la clave nueva."""
     user.token_version = int(user.token_version or 0) + 1
+    if user.id:
+        PasskeyCredential.query.filter_by(user_id=user.id).delete()
 
 
 def _client_ip():
@@ -1824,12 +1861,14 @@ def login():
     if user.app_access_enabled is False:
         return jsonify({'error': 'Tu acceso está deshabilitado: consultá con el gimnasio'}), 403
     LoginAttempt.query.filter_by(key=account_key).delete()
+    return _login_success(user)
 
+
+def _login_success(user):
+    """Respuesta de un ingreso correcto (con clave o con huella): token nuevo y datos básicos."""
     current_credits = normalize_user_class_credits(user)
     db.session.commit()
-
     token = issue_token(user)
-    
     return jsonify({
         'success': True,
         'token': token,
@@ -1847,6 +1886,210 @@ def login():
             'role': user.role or 'cliente'
         }
     })
+
+
+def _passkey_party():
+    return passkey_rules.relying_party(request.host, os.getenv('WEBAUTHN_RP_ID'), os.getenv('WEBAUTHN_ORIGINS'))
+
+
+def _too_many_open_challenges():
+    """Freno a quien pida desafíos sin parar desde una conexión (cada uno dura pocos minutos). Es por conexión
+    para que nadie pueda dejar sin huella a los demás."""
+    WebAuthnChallenge.query.filter(WebAuthnChallenge.expires_at < datetime.utcnow()).delete()
+    return (WebAuthnChallenge.query.filter_by(client_ip=_client_ip()[:64]).count()
+            >= passkey_rules.MAX_OPEN_CHALLENGES_PER_IP)
+
+
+def _new_webauthn_challenge(purpose, challenge, user_id=None):
+    now = datetime.utcnow()
+    row = WebAuthnChallenge(id=secrets.token_urlsafe(32), purpose=purpose, user_id=user_id,
+                            challenge=bytes_to_base64url(challenge), client_ip=_client_ip()[:64],
+                            expires_at=now + passkey_rules.CHALLENGE_TTL)
+    db.session.add(row)
+    return row
+
+
+def _take_webauthn_challenge(challenge_id, purpose, user_id=None):
+    """Devuelve el desafío (bytes) y lo borra: un pedido de huella sirve una sola vez."""
+    if not isinstance(challenge_id, str) or len(challenge_id) > 64:
+        return None
+    row = (WebAuthnChallenge.query.filter_by(id=challenge_id, purpose=purpose)
+           .with_for_update().first())
+    if not row:
+        return None
+    db.session.delete(row)
+    db.session.flush()
+    if row.expires_at < datetime.utcnow() or (user_id is not None and row.user_id != user_id):
+        return None
+    return base64url_to_bytes(row.challenge)
+
+
+def _passkey_transports(raw):
+    valid = {t.value for t in AuthenticatorTransport}
+    return [t for t in (raw or []) if isinstance(t, str) and t in valid][:6]
+
+
+@app.route('/api/auth/passkeys', methods=['GET'])
+@jwt_required()
+def list_passkeys():
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    rows = PasskeyCredential.query.filter_by(user_id=user.id).order_by(PasskeyCredential.created_at.desc()).all()
+    return jsonify({'passkeys': [{
+        'id': r.id, 'credential_id': r.credential_id, 'label': r.label or 'Dispositivo',
+        'created_at': r.created_at.isoformat() if r.created_at else None,
+        'last_used_at': r.last_used_at.isoformat() if r.last_used_at else None,
+    } for r in rows]})
+
+
+@app.route('/api/auth/passkeys/<int:passkey_id>', methods=['DELETE'])
+@jwt_required()
+def delete_passkey(passkey_id):
+    user = get_authenticated_user()
+    row = PasskeyCredential.query.filter_by(id=passkey_id, user_id=user.id).first() if user else None
+    if not row:
+        return build_error_response('No encontrado', 404, 'not_found')
+    db.session.delete(row)
+    create_audit_log('passkey_deleted', 'user', entity_id=user.id, actor_user_id=user.id)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@app.route('/api/auth/passkeys/register/options', methods=['POST'])
+@jwt_required()
+def passkey_register_options():
+    """Primer paso para activar la huella en este celular (con la sesión ya abierta)."""
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    existing = PasskeyCredential.query.filter_by(user_id=user.id).all()
+    if len(existing) >= passkey_rules.MAX_PASSKEYS_PER_USER:
+        return build_error_response('Ya tenés demasiados dispositivos con huella: borrá alguno en «Mi cuenta»',
+                                    400, 'too_many_passkeys')
+    if _too_many_open_challenges():
+        db.session.commit()
+        return build_error_response('Hay demasiados pedidos de huella. Probá de nuevo en unos minutos.',
+                                    429, 'too_many_attempts')
+    rp_id, _origins = _passkey_party()
+    gym = db.session.get(GymSettings, user.gym_settings_id) if user.gym_settings_id else None
+    full_name = ' '.join(filter(None, [user.name, user.last_name])) or 'Alumno'
+    options = webauthn.generate_registration_options(
+        rp_id=rp_id,
+        rp_name=(gym.gym_name if gym and gym.gym_name else BRAND_NAME)[:60],
+        user_id=str(user.id).encode(),
+        user_name=(user.email or user.dni or full_name)[:120],
+        user_display_name=full_name[:120],
+        exclude_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(c.credential_id)) for c in existing],
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            authenticator_attachment=AuthenticatorAttachment.PLATFORM,
+            resident_key=ResidentKeyRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        ),
+    )
+    row = _new_webauthn_challenge('register', options.challenge, user.id)
+    db.session.commit()
+    return jsonify({'challenge_id': row.id, 'options': json.loads(webauthn.options_to_json(options))})
+
+
+@app.route('/api/auth/passkeys/register/verify', methods=['POST'])
+@jwt_required()
+def passkey_register_verify():
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    data = request.get_json(silent=True) or {}
+    credential = data.get('credential')
+    challenge = _take_webauthn_challenge(data.get('challenge_id'), 'register', user.id)
+    if not challenge or not isinstance(credential, dict):
+        db.session.commit()
+        return build_error_response('El pedido de huella venció. Probá de nuevo.', 400, 'validation_error')
+    rp_id, origins = _passkey_party()
+    try:
+        verified = webauthn.verify_registration_response(
+            credential=credential, expected_challenge=challenge, expected_rp_id=rp_id,
+            expected_origin=origins, require_user_verification=True)
+    except Exception:
+        db.session.commit()
+        return build_error_response('No se pudo activar la huella en este dispositivo', 400, 'passkey_invalid')
+    credential_id = bytes_to_base64url(verified.credential_id)
+    if PasskeyCredential.query.filter_by(credential_id=credential_id).first():
+        db.session.commit()
+        return build_error_response('Este dispositivo ya tiene la huella activada', 409, 'conflict')
+    transports = _passkey_transports((credential.get('response') or {}).get('transports'))
+    db.session.add(PasskeyCredential(
+        user_id=user.id, credential_id=credential_id, public_key=verified.credential_public_key,
+        sign_count=verified.sign_count, transports=','.join(transports),
+        label=passkey_rules.device_label(request.headers.get('User-Agent'))))
+    create_audit_log('passkey_created', 'user', entity_id=user.id, actor_user_id=user.id)
+    db.session.commit()
+    return jsonify({'success': True, 'credential_id': credential_id}), 201
+
+
+@app.route('/api/auth/passkeys/login/options', methods=['POST'])
+def passkey_login_options():
+    """Primer paso para entrar con huella. No dice si una cuenta tiene huella: el celular elige la llave."""
+    data = request.get_json(silent=True) or {}
+    if _too_many_open_challenges():
+        db.session.commit()
+        return build_error_response('Hay demasiados pedidos de huella. Probá de nuevo en unos minutos.',
+                                    429, 'too_many_attempts')
+    rp_id, _origins = _passkey_party()
+    allow = [PublicKeyCredentialDescriptor(id=base64url_to_bytes(cid))
+             for cid in passkey_rules.remembered_ids(data.get('credential_ids'))]
+    options = webauthn.generate_authentication_options(
+        rp_id=rp_id, allow_credentials=allow, user_verification=UserVerificationRequirement.REQUIRED)
+    row = _new_webauthn_challenge('login', options.challenge)
+    db.session.commit()
+    return jsonify({'challenge_id': row.id, 'options': json.loads(webauthn.options_to_json(options))})
+
+
+@app.route('/api/auth/passkeys/login/verify', methods=['POST'])
+def passkey_login_verify():
+    data = request.get_json(silent=True) or {}
+    now = datetime.utcnow()
+    ip_key = f'ip:{_client_ip()}'[:200]
+    wait = _login_wait_seconds([(ip_key, MAX_FAILURES_PER_IP)], now)
+    if wait:
+        return jsonify({'error': 'Demasiados intentos fallidos. Probá de nuevo en unos minutos.',
+                        'code': 'too_many_attempts', 'retry_after': wait}), 429
+    credential = data.get('credential')
+    challenge = _take_webauthn_challenge(data.get('challenge_id'), 'login')
+    raw_id = credential.get('id') if isinstance(credential, dict) else None
+    row = (PasskeyCredential.query.filter_by(credential_id=raw_id).with_for_update().first()
+           if passkey_rules.valid_credential_id(raw_id) else None)
+
+    def fail(message, code, status=401):
+        _record_login_failure([ip_key], now)
+        db.session.commit()
+        return jsonify({'error': message, 'code': code}), status
+
+    if not challenge:
+        return fail('El pedido de huella venció. Probá de nuevo.', 'challenge_expired', 400)
+    if not row:
+        # La llave ya no existe (se borró o se cambió la clave): el navegador debe olvidarla.
+        return fail('Esta huella ya no está activa. Entrá con tu clave y volvé a activarla.', 'passkey_unknown')
+    rp_id, origins = _passkey_party()
+    try:
+        verified = webauthn.verify_authentication_response(
+            credential=credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origins,
+            credential_public_key=row.public_key, credential_current_sign_count=row.sign_count,
+            require_user_verification=True)
+    except Exception:
+        return fail('No se pudo comprobar la huella. Probá de nuevo o entrá con tu clave.', 'passkey_invalid')
+    user_handle = (credential.get('response') or {}).get('userHandle')
+    if user_handle and user_handle != bytes_to_base64url(str(row.user_id).encode()):
+        return fail('No se pudo comprobar la huella. Probá de nuevo o entrá con tu clave.', 'passkey_invalid')
+    user = db.session.get(User, row.user_id)
+    if not user:
+        return fail('Esta huella ya no está activa. Entrá con tu clave y volvé a activarla.', 'passkey_unknown')
+    if user.app_access_enabled is False:
+        db.session.commit()
+        return jsonify({'error': 'Tu acceso está deshabilitado: consultá con el gimnasio'}), 403
+    row.sign_count = verified.new_sign_count
+    row.last_used_at = now
+    create_audit_log('passkey_login', 'user', entity_id=user.id, actor_user_id=user.id)
+    return _login_success(user)
 
 
 @app.route('/api/auth/refresh', methods=['POST'])

@@ -4,6 +4,7 @@ import { clearSession, getToken } from "../../../core/auth/session.js";
 import { cancelBookingQuestion } from "../../../core/bookings/cancel-question.js";
 import { setupInstallableApp } from "../../../infrastructure/pwa/installable-app.js";
 import { disablePushForAccount, enablePush, pushEnabled, pushSupport } from "../../../infrastructure/pwa/push-notifications.js";
+import { dismissPasskeyCard, forgetPasskey, hasPasskeyHere, passkeyAvailableHere, passkeyCardDismissed, passkeyIdsHere, registerPasskey } from "../../../infrastructure/auth/passkeys.js";
 import { renewSessionIfNeeded } from "../../../infrastructure/http/session-renewal.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
@@ -622,7 +623,37 @@ async function renderMemberNudges(user) {
           <button type="button" class="link" data-nudge="dismiss">Ahora no</button>
         </div>`);
   }
+  // Huella: una tarjeta por vez, para no llenar la pantalla de avisos.
+  const pushCardShown = parts.some((part) => part.includes('data-nudge="enable"'));
+  if (!pushCardShown && !hasPasskeyHere() && !passkeyCardDismissed() && await passkeyAvailableHere()) {
+    parts.push(`<div class="nudge">
+        <p><strong>👆 Entrá con tu huella</strong>
+        La próxima vez entrás con tu huella, tu cara o el patrón del celular, sin escribir usuario ni contraseña.</p>
+        <button type="button" data-nudge="passkey">Activar</button>
+        <button type="button" class="link" data-nudge="passkey-dismiss">Ahora no</button>
+      </div>`);
+  }
+
   box.innerHTML = parts.join("");
+  box.querySelector('[data-nudge="passkey"]')?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const card = button.closest(".nudge");
+    button.disabled = true;
+    try {
+      const ok = await registerPasskey();
+      if (ok) {
+        card.innerHTML = "<p><strong>✓ Huella activada</strong>La próxima vez tocá «Ingresar con huella» en la pantalla de ingreso.</p>";
+      } else {
+        button.disabled = false;
+      }
+    } catch (error) {
+      card.innerHTML = `<p><strong>No se pudo activar</strong>${escapeHtml(error.message)}</p>`;
+    }
+  });
+  box.querySelector('[data-nudge="passkey-dismiss"]')?.addEventListener("click", (event) => {
+    dismissPasskeyCard();
+    event.currentTarget.closest(".nudge")?.remove();
+  });
   box.querySelector('[data-nudge="enable"]')?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -1294,6 +1325,59 @@ function shortDate(iso) {
   return iso ? iso.split("-").reverse().join("/") : "-";
 }
 
+/** «Ingreso con huella» dentro de «Mi cuenta»: activarla en este celular y ver o quitar los dispositivos. */
+async function renderPasskeySection() {
+  const box = document.getElementById("account-passkeys");
+  if (!box) return;
+  const [list, availableHere] = await Promise.all([
+    apiCall("/auth/passkeys").catch(() => null),
+    passkeyAvailableHere(),
+  ]);
+  const passkeys = list?.passkeys || [];
+  const here = new Set(passkeyIdsHere());
+  // Si el servidor ya no tiene una llave que este celular recordaba, se olvida.
+  here.forEach((id) => { if (!passkeys.some((p) => p.credential_id === id)) forgetPasskey(id); });
+  const activeHere = passkeys.some((p) => here.has(p.credential_id));
+  if (!passkeys.length && !availableHere) {
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = `
+    <div class="account-section"><h4>Ingreso con huella</h4>
+      <p class="feature-note">Entrá con tu huella, tu cara o el patrón del celular, sin escribir usuario ni contraseña.</p>
+      ${passkeys.length ? `<ul class="account-list">${passkeys.map((p) => `
+        <li><span>${escapeHtml(p.label)}${here.has(p.credential_id) ? " · este dispositivo" : ""}
+          <small style="color:var(--text-muted);"> · activada el ${escapeHtml(p.created_at ? new Date(`${p.created_at}Z`).toLocaleDateString("es-AR") : "-")}</small></span>
+          <button type="button" class="btn-filter-clear" data-remove-passkey="${Number(p.id)}" data-credential="${escapeHtml(p.credential_id)}">Quitar</button></li>`).join("")}</ul>` : ""}
+      ${availableHere && !activeHere ? '<button type="button" class="btn-submit" id="account-passkey-add" style="margin-top:10px;">👆 Activar en este dispositivo</button>' : ""}
+      <p class="feature-note" id="account-passkey-msg" style="margin-top:8px;"></p>
+    </div>`;
+  const msg = document.getElementById("account-passkey-msg");
+  document.getElementById("account-passkey-add")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      if (await registerPasskey()) {
+        renderPasskeySection();
+        return;
+      }
+    } catch (error) {
+      msg.textContent = error.message;
+    }
+    button.disabled = false;
+  });
+  box.querySelectorAll("[data-remove-passkey]").forEach((button) => button.addEventListener("click", async () => {
+    if (!confirm("¿Quitar el ingreso con huella de este dispositivo?")) return;
+    const result = await apiCall(`/auth/passkeys/${encodeURIComponent(button.dataset.removePasskey)}`, { method: "DELETE" });
+    if (result?.success) {
+      forgetPasskey(button.dataset.credential);
+      renderPasskeySection();
+    } else {
+      msg.textContent = result?.error || "No se pudo quitar";
+    }
+  }));
+}
+
 /** «Mi cuenta»: abono, clases pagas que quedan, lo que falta pagar, pagos y pedido de renovación. */
 async function renderCuentaFeature() {
   renderFeaturePanel('<h3>Mi cuenta</h3><p class="feature-note">Cargando...</p>');
@@ -1343,7 +1427,8 @@ async function renderCuentaFeature() {
       <li><span>${escapeHtml(shortDate(p.paid_on))} · ${escapeHtml(p.description || PAYMENT_METHODS[p.method] || p.method)}</span>
       <strong>${escapeHtml(formatMoney(p.amount))}</strong></li>`).join("")}</ul>` : '<p class="feature-note">Todavía no hay pagos registrados.</p>'}</div>`;
 
-  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${paymentsHtml}`);
+  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${paymentsHtml}<div id="account-passkeys"></div>`);
+  renderPasskeySection();
 
   const select = document.getElementById("account-plan");
   const link = document.getElementById("account-renew-link");

@@ -30,6 +30,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for k, v in self.headers.items():
             if k.lower() not in HOP:
                 req.add_header(k, v)
+        # Como nginx (proxy_set_header Host $host): el ingreso con huella ata las llaves a este dominio.
+        if self.headers.get("Host"):
+            req.add_header("Host", self.headers["Host"])
         req.add_header("X-Forwarded-For", self.client_address[0])
         # Como nginx: la IP la fija el proxy (el límite de intentos de ingreso la usa), nunca el cliente.
         req.add_header("X-Real-IP", self.client_address[0])
