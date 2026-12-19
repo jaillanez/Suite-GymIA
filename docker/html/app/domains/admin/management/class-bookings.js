@@ -1,5 +1,6 @@
 import { escapeHtml } from "../../../core/security/html.js";
-import { staffBranchId } from "../../../core/auth/current-user.js";
+import { isStaffUser, staffBranchId } from "../../../core/auth/current-user.js";
+import { renderMorningSummary } from "./morning-summary.js";
 import { newIdempotencyKey } from "./membership-types.js";
 import { fillColor, seatDots } from "./visual.js";
 
@@ -99,6 +100,8 @@ export function createClassBookingsHandlers({ apiCall }) {
     branches = staffBranchId() ? [] : (branchesResponse?.branches || []).filter((branch) => branch.is_active !== false);
     if (!branches.some((branch) => String(branch.id) === branchId)) branchId = "";
     autoOpenFor = null; // al volver a la sección, se abre de nuevo la clase en curso o la próxima
+    // Recepción no tiene «Resumen»: el «Buen día» le aparece arriba de Turnos.
+    if (isStaffUser()) renderMorningSummary(document.getElementById("morning-summary-staff"), { apiCall });
     await loadDay();
   }
 

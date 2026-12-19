@@ -45,6 +45,7 @@ import promo as promo_rules
 import holidays as holiday_rules
 import instructors as instructor_rules
 import intake as intake_rules
+import morning as morning_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -1630,6 +1631,155 @@ def notify_spot_freed(session, promoted, freed_by=None):
                        url=gym_app_url(gym_settings, f'clase={session.id}'), tag=f'spot-{session.id}')
     except Exception:  # El aviso es un extra: nunca debe impedir la cancelación.
         logger.exception('No se pudo avisar el lugar libre de la clase %s', session.id)
+
+
+def _short_name(name, last_name=None):
+    """«Ana P.»: alcanza para reconocerla y ocupa poco."""
+    first = ' '.join(str(name or '').split()) or 'Alumna'
+    initial = str(last_name or '').strip()[:1]
+    return f'{first} {initial.upper()}.' if initial else first
+
+
+def build_morning_summary(user, gym, now):
+    """Resumen del día para el estudio (admin o recepción, con su sucursal). Los textos los arma morning.py."""
+    today = now.date()
+    start = datetime.combine(today, datetime.min.time())
+    sessions = [s for s in ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym.id, ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= start, ClassSession.starts_at < start + timedelta(days=1)
+    ).order_by(ClassSession.starts_at, ClassSession.id).all() if staff_sees_branch(user, gym, s.branch_id)]
+    ids = [s.id for s in sessions] or [0]
+    counts = {}
+    for model in (ClassBooking, PublicClassBooking):
+        for session_id, status, count in (db.session.query(model.session_id, model.status, db.func.count(model.id))
+                                          .filter(model.session_id.in_(ids), model.status.in_(('confirmed', 'waitlist')))
+                                          .group_by(model.session_id, model.status)):
+            counts[(session_id, status)] = counts.get((session_id, status), 0) + count
+    times = {s.id: s.starts_at for s in sessions}
+
+    # Quién viene hoy (las dos tablas de reservas), con su primera clase del día.
+    people = {}
+    def add(key, member, name, session_id):
+        if key not in people or times[session_id] < people[key]['at']:
+            people[key] = {'member': member, 'name': name, 'at': times[session_id]}
+    rows = db.session.query(ClassBooking.user_id, ClassBooking.session_id).filter(
+        ClassBooking.session_id.in_(ids), ClassBooking.status == 'confirmed').all()
+    members = {m.id: m for m in User.query.filter(User.id.in_([r[0] for r in rows] or [0]))}
+    for user_id, session_id in rows:
+        member = members.get(user_id)
+        add(('u', user_id), member, _short_name(member.name, member.last_name) if member else 'Alumna', session_id)
+    public_rows = db.session.query(PublicClassBooking.client_email, PublicClassBooking.client_name,
+                                   PublicClassBooking.session_id).filter(
+        PublicClassBooking.session_id.in_(ids), PublicClassBooking.status == 'confirmed').all()
+    emails = {str(r[0] or '').strip().lower() for r in public_rows if r[0]}
+    by_email = {m.email.lower(): m for m in User.query.filter(
+        User.gym_settings_id == gym.id, db.func.lower(User.email).in_(emails or {''}))} if emails else {}
+    for email, client_name, session_id in public_rows:
+        member = by_email.get(str(email or '').strip().lower())
+        key = ('u', member.id) if member else ('e', str(email or client_name or session_id).lower())
+        add(key, member, _short_name(member.name, member.last_name) if member else _short_name(client_name), session_id)
+
+    # Primera clase: sin reservas confirmadas antes de hoy y sin fecha de alta vieja (las importadas no cuentan).
+    known_users = [p['member'].id for p in people.values() if p['member']]
+    known_emails = {p['member'].email.lower() for p in people.values() if p['member'] and p['member'].email}
+    known_emails |= {k[1] for k in people if k[0] == 'e'}
+    before_users = {r[0] for r in db.session.query(ClassBooking.user_id).join(
+        ClassSession, ClassSession.id == ClassBooking.session_id).filter(
+        ClassBooking.user_id.in_(known_users or [0]), ClassBooking.status == 'confirmed',
+        ClassSession.starts_at < start).distinct()}
+    before_emails = {str(r[0]).lower() for r in db.session.query(PublicClassBooking.client_email).join(
+        ClassSession, ClassSession.id == PublicClassBooking.session_id).filter(
+        db.func.lower(PublicClassBooking.client_email).in_(known_emails or {''}),
+        PublicClassBooking.status == 'confirmed', ClassSession.starts_at < start).distinct()}
+    first_timers = []
+    for key, person in people.items():
+        member = person['member']
+        email = (member.email or '').lower() if member else key[1]
+        if (member and member.id in before_users) or (email and email in before_emails):
+            continue
+        if member and member.membership_start and member.membership_start < today - timedelta(days=14):
+            continue
+        first_timers.append({'name': person['name'], 'time': person['at'].strftime('%H:%M'), 'at': person['at']})
+
+    # Para tener en cuenta en clase: lo que contó en «Primera visita».
+    health = []
+    member_people = {p['member'].id: p for p in people.values() if p['member']}
+    for row in MemberIntake.query.filter(MemberIntake.user_id.in_(list(member_people) or [0])):
+        info = intake_rules.summary(row.answers())
+        conditions = [c for c, key in zip(info['conditions'], row.conditions or []) if key != 'ninguna']
+        if conditions or info['notes']:
+            person = member_people[row.user_id]
+            health.append({'name': person['name'], 'time': person['at'].strftime('%H:%M'), 'at': person['at'],
+                           'conditions': conditions or ['ver comentario'], 'careful': info['careful']})
+
+    clients = User.query.filter(User.gym_settings_id == gym.id, User.role == 'cliente')
+    limit = staff_branch_id(user, gym)
+    if limit:
+        clients = clients.filter(db.or_(User.branch_id == limit, User.branch_id.is_(None)))
+    birthdays = [_short_name(m.name, m.last_name) for m in clients.filter(
+        User.birth_date.isnot(None),
+        db.extract('month', User.birth_date) == today.month, db.extract('day', User.birth_date) == today.day)]
+    expiring = [{'name': _short_name(m.name, m.last_name), 'days_left': (m.plan_end_date - today).days}
+                for m in clients.filter(User.plan_status == 'active', User.plan_end_date >= today,
+                                        User.plan_end_date <= today + timedelta(days=morning_rules.EXPIRING_DAYS))
+                .order_by(User.plan_end_date)]
+
+    yesterday = [s.id for s in ClassSession.query.filter(
+        ClassSession.gym_settings_id == gym.id, ClassSession.is_active.is_(True),
+        ClassSession.starts_at >= start - timedelta(days=1), ClassSession.starts_at < start)
+        if staff_sees_branch(user, gym, s.branch_id)]
+    with_bookings, marked = set(), set()
+    for model in (ClassBooking, PublicClassBooking):
+        for session_id, attended in db.session.query(model.session_id, model.attended).filter(
+                model.session_id.in_(yesterday or [0]), model.status == 'confirmed'):
+            with_bookings.add(session_id)
+            if attended is not None:
+                marked.add(session_id)
+
+    holidays = []
+    for holiday in StudioHoliday.query.filter(
+            StudioHoliday.gym_settings_id == gym.id, StudioHoliday.date > today,
+            StudioHoliday.date <= today + timedelta(days=7)).order_by(StudioHoliday.date):
+        if staff_sees_branch(user, gym, holiday.branch_id):
+            holidays.append({'date': holiday.date, 'name': holiday.name,
+                             'suspended': ClassSession.query.filter_by(holiday_id=holiday.id).count()})
+
+    data = {
+        'user_name': user.name,
+        'sessions': [{'time': s.starts_at.strftime('%H:%M'), 'capacity': s.capacity or 0,
+                      'booked': counts.get((s.id, 'confirmed'), 0), 'waitlist': counts.get((s.id, 'waitlist'), 0),
+                      'started': s.starts_at <= now} for s in sessions],
+        'health': sorted(health, key=lambda h: h['at']),
+        'first_timers': sorted(first_timers, key=lambda p: p['at']),
+        'birthdays': birthdays,
+        'expiring': expiring,
+        'unmarked_yesterday': len(with_bookings - marked),
+        'holidays': holidays,
+    }
+    return morning_rules.build_summary(data, today)
+
+
+def send_morning_summaries(now=None):
+    """Manda el resumen de la mañana al celular del admin y de recepción que activaron los avisos. Una vez por día."""
+    now = now or local_now()
+    if not morning_rules.in_send_window(now):
+        return 0
+    subscribed = db.session.query(PushSubscription.user_id)
+    sent = 0
+    for gym in GymSettings.query.all():
+        people = User.query.filter(User.id.in_(subscribed), db.or_(
+            db.and_(User.id == gym.admin_id, User.role == 'admin'),
+            db.and_(User.gym_settings_id == gym.id, User.role == STAFF_ROLE))).all()
+        for person in people:
+            summary = build_morning_summary(person, gym, now)
+            if not summary['worth_sending'] or not claim_notice(person.id, 'morning_summary', now.date().isoformat()):
+                continue
+            db.session.commit()
+            page = 'admin-dashboard' if person.role == 'admin' else 'admin-bookings'
+            sent += send_push_now([person.id], {'title': summary['title'], 'body': summary['push']},
+                                  url=f'/Menu.html?page={page}', tag='morning-summary')
+    db.session.commit()
+    return sent
 
 
 def send_use_classes_reminders(now=None):
@@ -6202,6 +6352,19 @@ def get_admin_overview():
         'absences': {'percent': overview_rules.absence_percent(marks), 'marked': len(marks)},
         'members': {**counts, 'active': counts['al_dia'] + counts['por_renovar'] + counts['sin_clases']},
     })
+
+
+@app.route('/api/v1/admin/morning-summary', methods=['GET'])
+@jwt_required()
+def get_morning_summary():
+    """«Buen día»: lo importante de hoy para el estudio, en pocos renglones."""
+    user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym = get_gym_settings_for_user(user)
+    summary = build_morning_summary(user, gym, local_now())
+    db.session.commit()
+    return jsonify({'success': True, **summary})
 
 
 @app.route('/api/admin/invoices', methods=['GET'])

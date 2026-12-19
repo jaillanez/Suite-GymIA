@@ -2,6 +2,7 @@ import { escapeHtml } from "../../../core/security/html.js";
 import { expiringMessage } from "./cash.js";
 import { formatIsoDate, formatPrice } from "./membership-types.js";
 import { CARD, avatar, dayBar, progressBar, seatDots } from "./visual.js";
+import { renderMorningSummary } from "./morning-summary.js";
 
 const EXPIRING_DAYS = 7;
 const MAX_EXPIRING = 6;
@@ -63,6 +64,7 @@ export function createOverviewHandlers({ apiCall, navigate }) {
     ].join("");
 
     container.innerHTML = `
+      <div data-role="morning"></div>
       <div style="font-size:13px; color:var(--text-muted);">${escapeHtml(longDate(data.today))}</div>
       <h2 style="font-size:24px; margin:2px 0 16px;">Así viene tu semana</h2>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:16px;">${kpis}</div>
@@ -137,6 +139,7 @@ export function createOverviewHandlers({ apiCall, navigate }) {
           ${expiringList.length > MAX_EXPIRING ? `<button type="button" data-page="admin-cash" style="margin-top:8px; background:none; border:none; color:var(--orange); font:inherit; font-weight:600; cursor:pointer;">Ver los ${expiringList.length} en Caja</button>` : ""}
         </section>
       </div>`;
+    renderMorningSummary(container.querySelector('[data-role="morning"]'), { apiCall, navigate });
 
     if (navigate) {
       container.querySelectorAll("[data-page]").forEach((element) => {
