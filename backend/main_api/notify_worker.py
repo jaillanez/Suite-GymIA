@@ -22,6 +22,7 @@ from app import (
     local_now,
     send_expiry_reminders,
     send_morning_summaries,
+    send_progress_notices,
     send_use_classes_reminders,
 )
 
@@ -60,6 +61,14 @@ def run_once():
                     except Exception:
                         db.session.rollback()
                         logger.exception('Falló el aviso de clases por usar')
+                if local_now().hour in PUSH_HOURS:
+                    try:
+                        sent = send_progress_notices(local_now())
+                        if sent:
+                            logger.info('Avisos de avances y festejos: %s', sent)
+                    except Exception:
+                        db.session.rollback()
+                        logger.exception('Falló el aviso de avances')
                 try:
                     sent = send_morning_summaries(local_now())
                     if sent:

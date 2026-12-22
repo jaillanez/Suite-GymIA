@@ -12,6 +12,7 @@ from member_profile import (  # noqa: E402
     plan_status_for,
     validate_member_update,
     validate_new_password,
+    validate_self_details,
 )
 
 TODAY = date(2026, 12, 8)
@@ -66,6 +67,31 @@ class DerivedStateTests(unittest.TestCase):
         self.assertIsNotNone(validate_new_password('corta'))
         self.assertIsNotNone(validate_new_password(None))
         self.assertIsNone(validate_new_password('suficiente'))
+
+
+class SelfDetailsTests(unittest.TestCase):
+    def test_valid_birthday_and_phone(self):
+        changes, errors = validate_self_details({'birth_date': '1990-03-15', 'phone': ' 264  471-4106 '}, TODAY)
+        self.assertEqual(errors, {})
+        self.assertEqual(changes, {'birth_date': date(1990, 3, 15), 'phone': '264 471-4106'})
+        changes, _ = validate_self_details({'birth_date': '15/03/1990', 'phone': '+54 9 264 4714106'}, TODAY)
+        self.assertEqual(changes['birth_date'], date(1990, 3, 15))
+
+    def test_empty_values_clear(self):
+        changes, errors = validate_self_details({'birth_date': '', 'phone': ''}, TODAY)
+        self.assertEqual((changes, errors), ({'birth_date': None, 'phone': None}, {}))
+
+    def test_rejects_bad_values(self):
+        _, errors = validate_self_details({'birth_date': '2027-01-01', 'phone': '123'}, TODAY)
+        self.assertEqual(set(errors), {'birth_date', 'phone'})
+        _, errors = validate_self_details({'birth_date': '2025-05-01'}, TODAY)  # 1 año: se equivocó de año
+        self.assertIn('birth_date', errors)
+        _, errors = validate_self_details({'birth_date': 'ayer', 'phone': '264 abc 4106'}, TODAY)
+        self.assertEqual(set(errors), {'birth_date', 'phone'})
+
+    def test_ignores_other_fields(self):
+        changes, errors = validate_self_details({'plan': 'libre', 'name': 'X'}, TODAY)
+        self.assertEqual((changes, errors), ({}, {}))
 
 
 if __name__ == '__main__':

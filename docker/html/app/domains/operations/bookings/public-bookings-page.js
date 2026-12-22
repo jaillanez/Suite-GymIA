@@ -7,6 +7,7 @@ import { disablePushForAccount, enablePush, pushEnabled, pushSupport } from "../
 import { dismissPasskeyCard, forgetPasskey, hasPasskeyHere, passkeyAvailableHere, passkeyCardDismissed, passkeyIdsHere, registerPasskey } from "../../../infrastructure/auth/passkeys.js";
 import { renewSessionIfNeeded } from "../../../infrastructure/http/session-renewal.js";
 import { dismissFirstVisit, firstVisitDismissed, renderFirstVisit } from "./first-visit.js";
+import { baselineDismissed, dismissBaseline, markMilestoneSeen, renderProgress, unseenMilestone } from "./progress.js";
 
 /** @typedef {import('../../../core/contracts/types.js').GymSettings} GymSettings */
 
@@ -741,6 +742,12 @@ function noClassesKey(user) {
 }
 
 /** Avisos arriba de las clases: clases por usar antes de que venzan y activar las notificaciones. */
+const MAX_NUDGES = 3;
+
+function birthdayDismissKey(user) {
+  return `gymia_birthday_dismissed_${user.id}`;
+}
+
 async function renderMemberNudges(user) {
   const box = document.getElementById("member-nudges");
   if (!box) return;
@@ -756,6 +763,42 @@ async function renderMemberNudges(user) {
         Contestá 5 preguntas y te recomendamos con qué profe empezar, cuántas veces venir y clases con lugar.</p>
         <button type="button" data-nudge="first-visit">Empezar</button>
         <button type="button" class="link" data-nudge="first-visit-dismiss">Ahora no</button>
+      </div>`);
+  }
+  const milestone = unseenMilestone(user);
+  if (milestone) {
+    parts.push(`
+      <div class="nudge celebrate" data-milestone="${Number(milestone)}">
+        <p><strong>🎉 ¡Llegaste a ${Number(milestone)} clases!</strong>
+        Gracias por ser parte. Cada clase suma: mirá cuánto avanzaste.</p>
+        <button type="button" data-nudge="milestone">Ver mis avances</button>
+        <button type="button" class="link" data-nudge="milestone-dismiss">¡Gracias!</button>
+      </div>`);
+  }
+  const progressInfo = user.progress || {};
+  if (progressInfo.due) {
+    parts.push(`
+      <div class="nudge">
+        <p><strong>📸 Es momento de tu foto de avance</strong>
+        Sacala en el mismo lugar que la del antes y contestá 3 preguntas: vas a ver cuánto cambiaste.</p>
+        <button type="button" data-nudge="progress">Sacar foto</button>
+      </div>`);
+  } else if (!progressInfo.checks && (user.has_intake || firstVisitDismissed(user)) && !baselineDismissed(user)) {
+    parts.push(`
+      <div class="nudge">
+        <p><strong>📸 Guardá tu foto del antes</strong>
+        En unos meses la comparás y ves cuánto mejoró tu postura. Solo vos la ves.</p>
+        <button type="button" data-nudge="progress">Empezar</button>
+        <button type="button" class="link" data-nudge="progress-dismiss">Ahora no</button>
+      </div>`);
+  }
+  if (!user.birth_date && localStorage.getItem(birthdayDismissKey(user)) !== "1") {
+    parts.push(`
+      <div class="nudge">
+        <p><strong>🎂 ¿Cuándo es tu cumple?</strong>
+        Contanos y el estudio te saluda en tu día.</p>
+        <button type="button" data-nudge="birthday">Cargar</button>
+        <button type="button" class="link" data-nudge="birthday-dismiss">Ahora no</button>
       </div>`);
   }
   const toUse = user.classes_to_use;
@@ -803,8 +846,41 @@ async function renderMemberNudges(user) {
       </div>`);
   }
 
-  box.innerHTML = parts.join("");
+  // Como mucho 3 tarjetas a la vez, de la más importante a la menos: al descartar una, aparece la siguiente.
+  const rank = (html) => {
+    const order = ['class="nudge warn"', 'data-nudge="milestone"', 'data-nudge="progress">Sacar', 'data-nudge="first-visit"',
+      'data-nudge="birthday"', 'data-nudge="progress-dismiss"', 'data-nudge="enable"', 'data-nudge="passkey"'];
+    const index = order.findIndex((marker) => html.includes(marker));
+    return index < 0 ? order.length : index;
+  };
+  box.innerHTML = parts.map((html, i) => ({ html, i })).sort((a, b) => rank(a.html) - rank(b.html) || a.i - b.i)
+    .slice(0, MAX_NUDGES).map((item) => item.html).join("");
   box.querySelector('[data-nudge="first-visit"]')?.addEventListener("click", () => openReservationFeature("primera"));
+  const seeMilestone = (event) => {
+    const card = event.currentTarget.closest(".nudge");
+    markMilestoneSeen(user, Number(card.dataset.milestone));
+    card.remove();
+  };
+  box.querySelector('[data-nudge="milestone-dismiss"]')?.addEventListener("click", seeMilestone);
+  box.querySelector('[data-nudge="milestone"]')?.addEventListener("click", (event) => {
+    seeMilestone(event);
+    openReservationFeature("avances");
+  });
+  box.querySelectorAll('[data-nudge="progress"]').forEach((button) => button.addEventListener("click", () => openReservationFeature("avances")));
+  box.querySelector('[data-nudge="progress-dismiss"]')?.addEventListener("click", (event) => {
+    dismissBaseline(user);
+    event.currentTarget.closest(".nudge")?.remove();
+  });
+  box.querySelector('[data-nudge="birthday"]')?.addEventListener("click", async () => {
+    await openReservationFeature("cuenta");
+    const input = document.getElementById("account-birth");
+    input?.scrollIntoView({ behavior: "smooth", block: "center" });
+    input?.focus();
+  });
+  box.querySelector('[data-nudge="birthday-dismiss"]')?.addEventListener("click", (event) => {
+    localStorage.setItem(birthdayDismissKey(user), "1");
+    event.currentTarget.closest(".nudge")?.remove();
+  });
   box.querySelector('[data-nudge="first-visit-dismiss"]')?.addEventListener("click", (event) => {
     dismissFirstVisit(user);
     event.currentTarget.closest(".nudge")?.remove();
@@ -1601,6 +1677,22 @@ async function renderCuentaFeature() {
       <li><span>${escapeHtml(shortDate(p.paid_on))} · ${escapeHtml(p.description || PAYMENT_METHODS[p.method] || p.method)}</span>
       <strong>${escapeHtml(formatMoney(p.amount))}</strong></li>`).join("")}</ul>` : '<p class="feature-note">Todavía no hay pagos registrados.</p>'}</div>`;
 
+  const me = currentUser || {};
+  const today = new Date();
+  const maxBirth = `${today.getFullYear() - 3}-12-31`;
+  const details = `
+    <div class="account-section"><h4>Mis datos</h4>
+      <p class="feature-note">El estudio los usa para saludarte en tu cumple y escribirte si hace falta.</p>
+      <form id="account-details-form" class="account-details" novalidate>
+        <div><label for="account-birth">Cumpleaños 🎂</label>
+          <input type="date" id="account-birth" autocomplete="bday" max="${maxBirth}" value="${escapeHtml(me.birth_date || "")}"></div>
+        <div><label for="account-phone">Celular</label>
+          <input type="tel" id="account-phone" autocomplete="tel" inputmode="tel" maxlength="50" placeholder="264 471-4106" value="${escapeHtml(me.phone || "")}"></div>
+        <div><button type="submit" class="account-link-btn" style="width:100%;">Guardar</button></div>
+      </form>
+      <p id="account-details-status" class="account-details-status" role="status" aria-live="polite"></p>
+    </div>`;
+
   const firstVisit = `
     <div class="account-section"><h4>Primera visita</h4>
       <p class="feature-note">${currentUser?.has_intake
@@ -1608,8 +1700,18 @@ async function renderCuentaFeature() {
         : "Contestá 5 preguntas y te recomendamos profe, cuántas veces venir y clases con lugar."}</p>
       <button type="button" class="account-link-btn" id="account-first-visit">${currentUser?.has_intake ? "Ver mi recomendación" : "Empezar"}</button>
     </div>`;
-  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${firstVisit}${paymentsHtml}<div id="account-passkeys"></div>`);
+  const progressInfo = currentUser?.progress || {};
+  const progressSection = `
+    <div class="account-section"><h4>Mis avances</h4>
+      <p class="feature-note">${progressInfo.checks
+        ? `Tus fotos del antes y después, cómo te sentís y tus ${Number(progressInfo.attended || 0)} clases cumplidas.`
+        : "Guardá tu foto del antes y mirá en unos meses cuánto avanzaste. Solo vos la ves."}</p>
+      <button type="button" class="account-link-btn" id="account-progress">${progressInfo.checks ? "Ver mis avances" : "Empezar"}</button>
+    </div>`;
+  renderFeaturePanel(`<h3>Mi cuenta</h3>${stats}${upcomingHtml}${renew}${details}${progressSection}${firstVisit}${paymentsHtml}<div id="account-passkeys"></div>`);
   document.getElementById("account-first-visit")?.addEventListener("click", () => openReservationFeature("primera"));
+  document.getElementById("account-details-form")?.addEventListener("submit", saveAccountDetails);
+  document.getElementById("account-progress")?.addEventListener("click", () => openReservationFeature("avances"));
   renderPasskeySection();
 
   const select = document.getElementById("account-plan");
@@ -1625,6 +1727,41 @@ async function renderCuentaFeature() {
     select.addEventListener("change", update);
     update();
   }
+}
+
+async function saveAccountDetails(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = document.getElementById("account-details-status");
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  status.className = "account-details-status";
+  status.textContent = "Guardando...";
+  let response;
+  try {
+    response = await apiCall("/me/details", {
+      method: "PUT",
+      body: JSON.stringify({
+        birth_date: document.getElementById("account-birth").value,
+        phone: document.getElementById("account-phone").value,
+      }),
+    });
+  } catch (error) {
+    response = { success: false, error: error?.message };
+  }
+  button.disabled = false;
+  if (!response?.success) {
+    status.className = "account-details-status error";
+    status.textContent = response?.error || "No se pudo guardar. Probá de nuevo.";
+    return;
+  }
+  if (currentUser) {
+    currentUser.birth_date = response.birth_date;
+    currentUser.phone = response.phone;
+  }
+  status.className = "account-details-status ok";
+  status.textContent = response.birth_date ? "✓ Guardado. ¡Te vamos a saludar en tu cumple! 🎂" : "✓ Guardado.";
+  renderMemberNudges(currentUser);
 }
 
 async function openReservationFeature(feature, triggerButton) {
@@ -1662,6 +1799,18 @@ async function openReservationFeature(feature, triggerButton) {
     await renderCuentaFeature();
     return;
   }
+  if (feature === "avances") {
+    await renderProgress({
+      render: renderFeaturePanel,
+      onChanged: (progress) => {
+        if (currentUser?.progress) {
+          currentUser.progress.checks = progress.checks.length;
+          currentUser.progress.due = progress.due;
+        }
+      },
+    });
+    return;
+  }
   if (feature === "primera") {
     await renderFirstVisit({
       render: renderFeaturePanel,
@@ -1685,11 +1834,12 @@ function bindReservationActions() {
 async function initSessionAwareUi() {
   await updateSessionPanel();
   const params = new URLSearchParams(window.location.search);
-  if (params.get("ver") === "turnos" && currentUser) {
+  const linked = { turnos: "turnos", avances: "avances" }[params.get("ver")];
+  if (linked && currentUser) {
     params.delete("ver");
     const rest = params.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
-    openReservationFeature("turnos");
+    openReservationFeature(linked);
     return;
   }
   openReservationFeature("clases");

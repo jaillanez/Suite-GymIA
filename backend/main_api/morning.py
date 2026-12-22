@@ -44,7 +44,7 @@ def build_summary(data, today: date) -> dict:
 
     data: sessions [{time, capacity, booked, waitlist, started}], health [{name, time, conditions, careful}],
     first_timers [{name, time}], birthdays [nombres], birthday_week (texto del lunes) y birthday_week_count, expiring [{name, days_left}], unmarked_yesterday (int),
-    holidays [{date, name, suspended}], drifting {pending, back}, user_name.
+    holidays [{date, name, suspended}], drifting {pending, back}, milestones [{name, count}], user_name.
     Devuelve {title, headline, items: [{icon, text, page, tone}], push}.
     """
     sessions = data.get('sessions') or []
@@ -96,6 +96,12 @@ def build_summary(data, today: date) -> dict:
         verb, cheer = ('cumple', '¡Saludala!') if len(birthdays) == 1 else ('cumplen', '¡Saludalas!')
         items.append({'icon': '🎂', 'text': f'{_end(f"Hoy {verb} {_names(birthdays)}")} {cheer}',
                       'page': 'admin-birthdays', 'tone': 'good'})
+
+    milestones = data.get('milestones') or []
+    if milestones:
+        detail = _names([f'{m["name"]} llegó a {m["count"]} clases' for m in milestones])
+        cheer = '¡Felicitala!' if len(milestones) == 1 else '¡Felicitalas!'
+        items.append({'icon': '🎉', 'text': f'Ayer {detail}. {cheer}', 'page': 'admin-users', 'tone': 'good'})
 
     expiring = data.get('expiring') or []
     if expiring:

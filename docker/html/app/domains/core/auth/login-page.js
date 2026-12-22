@@ -142,7 +142,11 @@ function showRegister() {
   form.innerHTML = `
     <div class="input-group">
       <label for="nombre">Nombre</label>
-      <input type="text" id="nombre" placeholder="Tu nombre" required>
+      <input type="text" id="nombre" placeholder="Tu nombre" autocomplete="given-name" required>
+    </div>
+    <div class="input-group">
+      <label for="apellido">Apellido</label>
+      <input type="text" id="apellido" placeholder="Tu apellido" autocomplete="family-name">
     </div>
     <div class="input-group">
       <label for="email">Email</label>
@@ -151,6 +155,15 @@ function showRegister() {
     <div class="input-group">
       <label for="pass">Contraseña</label>
       <input type="password" id="pass" placeholder="Mínimo 6 caracteres" required>
+    </div>
+    <div class="input-group">
+      <label for="celular">Celular (opcional)</label>
+      <input type="tel" id="celular" placeholder="264 471-4106" autocomplete="tel" inputmode="tel">
+    </div>
+    <div class="input-group">
+      <label for="cumple">Fecha de cumpleaños (opcional)</label>
+      <input type="date" id="cumple" autocomplete="bday" max="${new Date().toISOString().slice(0, 10)}">
+      <small style="display:block; margin-top:4px; font-size:12px; opacity:0.75;">Para que el estudio te salude en tu día 🎂</small>
     </div>
     <div class="input-group">
       <label for="register-gym">Gimnasio</label>
@@ -174,6 +187,9 @@ function showRegister() {
 
 async function register() {
   const nombre = document.getElementById("nombre").value;
+  const apellido = document.getElementById("apellido")?.value.trim() || "";
+  const celular = document.getElementById("celular")?.value.trim() || "";
+  const cumple = document.getElementById("cumple")?.value || "";
   const email = document.getElementById("email").value;
   const password = document.getElementById("pass").value;
   const gymSubdomain = document.getElementById("register-gym")?.value || "";
@@ -194,7 +210,10 @@ async function register() {
     const data = await apiPublicCall("/auth/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: nombre, email, password, gym_subdomain: gymSubdomain }),
+      body: JSON.stringify({
+        name: nombre, last_name: apellido, email, password, gym_subdomain: gymSubdomain,
+        phone: celular, birth_date: cumple,
+      }),
     });
 
     if (data?.success) {

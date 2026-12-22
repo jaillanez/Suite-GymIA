@@ -25,6 +25,7 @@ from member_profile import (
     plan_status_for,
     validate_member_update,
     validate_new_password,
+    validate_self_details,
 )
 from auth_rules import (
     MAX_FAILURES_PER_ACCOUNT,
@@ -48,6 +49,7 @@ import intake as intake_rules
 import morning as morning_rules
 import drift as drift_rules
 import birthdays as birthday_rules
+import progress as progress_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -321,6 +323,8 @@ class User(db.Model):
     branch_id = db.Column(db.Integer, db.ForeignKey('branches.id'), nullable=True)
     role = db.Column(db.String(20), default='cliente')
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
+    # La alumna elige si el estudio ve sus avances (fotos y respuestas). Por defecto, no.
+    progress_shared = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -702,6 +706,22 @@ class MemberFollowup(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
+class ProgressCheck(db.Model):
+    """Un control de avance de la alumna: foto (opcional) y 3 respuestas de 1 a 5. El primero es «el antes».
+    La foto vive en una carpeta privada (no se sirve por /uploads) y solo sale por endpoints con sesión."""
+    __tablename__ = 'progress_checks'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True, index=True)
+    taken_on = db.Column(db.Date, nullable=False)
+    photo_file = db.Column(db.String(80))
+    back = db.Column(db.SmallInteger)
+    energy = db.Column(db.SmallInteger)
+    flexibility = db.Column(db.SmallInteger)
+    note = db.Column(db.String(300))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class StudioHoliday(db.Model):
     """Día sin clases del estudio (feriado o cierre). Sin sucursal vale para todas."""
     __tablename__ = 'studio_holidays'
@@ -847,6 +867,9 @@ def ensure_schema_updates():
     if 'app_access_enabled' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN app_access_enabled BOOLEAN DEFAULT TRUE'))
         db.session.execute(text('UPDATE users SET app_access_enabled = TRUE WHERE app_access_enabled IS NULL'))
+        db.session.commit()
+    if 'progress_shared' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN progress_shared BOOLEAN NOT NULL DEFAULT FALSE'))
         db.session.commit()
     if 'token_version' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0'))
@@ -1774,6 +1797,25 @@ def build_morning_summary(user, gym, now):
         'unmarked_yesterday': len(with_bookings - marked),
         'holidays': holidays,
     }
+    # Festejos: quién llegó ayer a 10, 25, 50... clases (para felicitarla en persona).
+    came_yesterday = set()
+    for uid, in db.session.query(ClassBooking.user_id).filter(ClassBooking.session_id.in_(yesterday or [0]),
+                                                             ClassBooking.status == 'confirmed'):
+        came_yesterday.add(uid)
+    yesterday_emails = {str(e or '').strip().lower() for e, in db.session.query(PublicClassBooking.client_email).filter(
+        PublicClassBooking.session_id.in_(yesterday or [0]), PublicClassBooking.status == 'confirmed')}
+    if yesterday_emails:
+        came_yesterday |= {u.id for u in User.query.filter(User.gym_settings_id == gym.id,
+                                                           db.func.lower(User.email).in_(yesterday_emails))}
+    milestone_people = User.query.filter(User.id.in_(came_yesterday or {0}), User.role == 'cliente').all()
+    after = attended_counts(milestone_people, start)
+    before = attended_counts(milestone_people, start - timedelta(days=1))
+    milestones = []
+    for person in milestone_people:
+        reached = progress_rules.reached_milestone(before.get(person.id, 0), after.get(person.id, 0))
+        if reached:
+            milestones.append({'name': _short_name(person.name, person.last_name), 'count': reached})
+    data['milestones'] = sorted(milestones, key=lambda m: -m['count'])
     drifting = collect_drifting(user, gym, now)
     data['drifting'] = {'pending': sum(1 for i in drifting['items'] if not i['contacted']), 'back': drifting['back']}
     return morning_rules.build_summary(data, today)
@@ -1974,6 +2016,152 @@ def send_use_classes_reminders(now=None):
     return sent
 
 
+PROGRESS_PHOTO_MAX_BYTES = 12 * 1024 * 1024
+PROGRESS_PHOTO_MAX_SIDE = 1280
+
+
+def progress_folder():
+    """Carpeta privada de las fotos de avance (dentro del volumen de uploads, fuera de lo que sirve /uploads)."""
+    folder = os.path.join(app.config['UPLOAD_FOLDER'], 'private', 'progress')
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def save_progress_photo(upload):
+    """Guarda la foto achicada, derecha y sin los datos ocultos del celular (lugar, fecha, modelo). Devuelve
+    (nombre_de_archivo, None) o (None, error)."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    data = upload.read(PROGRESS_PHOTO_MAX_BYTES + 1)
+    if len(data) > PROGRESS_PHOTO_MAX_BYTES:
+        return None, 'La foto es muy pesada (máximo 12 MB).'
+    try:
+        from io import BytesIO
+        with Image.open(BytesIO(data)) as image:
+            if image.format not in ('JPEG', 'PNG', 'WEBP', 'MPO'):
+                return None, 'Subí la foto en JPG, PNG o WEBP.'
+            image = ImageOps.exif_transpose(image)
+            image = image.convert('RGB')
+            image.thumbnail((PROGRESS_PHOTO_MAX_SIDE, PROGRESS_PHOTO_MAX_SIDE))
+            filename = f'{uuid.uuid4().hex}.jpg'
+            # Sin exif=...: se guarda una imagen nueva, sin los metadatos del original.
+            image.save(os.path.join(progress_folder(), filename), 'JPEG', quality=85, optimize=True)
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return None, 'No pudimos leer la foto. Probá con otra.'
+    return filename, None
+
+
+def delete_progress_photo(filename):
+    if filename and re.fullmatch(r'[0-9a-f]{32}\.jpg', filename):
+        try:
+            os.remove(os.path.join(progress_folder(), filename))
+        except FileNotFoundError:
+            pass
+
+
+def send_progress_photo(check):
+    from flask import send_from_directory
+    if not check.photo_file or not re.fullmatch(r'[0-9a-f]{32}\.jpg', check.photo_file):
+        return build_error_response('Sin foto', 404, 'not_found')
+    response = send_from_directory(progress_folder(), check.photo_file, mimetype='image/jpeg', max_age=0)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+def attended_counts(users, before=None):
+    """Clases a las que vino cada alumna (confirmadas, ya empezadas, sin «Faltó»), sumando las dos tablas."""
+    users = [u for u in users if u]
+    if not users:
+        return {}
+    before = before or local_now()
+    ids = [u.id for u in users]
+    counts = dict(db.session.query(ClassBooking.user_id, db.func.count(ClassBooking.id)).join(
+        ClassSession, ClassSession.id == ClassBooking.session_id).filter(
+        ClassBooking.user_id.in_(ids), ClassBooking.status == 'confirmed', ClassSession.starts_at < before,
+        db.or_(ClassBooking.attended.is_(None), ClassBooking.attended.is_(True))).group_by(ClassBooking.user_id))
+    by_email = {u.email.strip().lower(): u for u in users if u.email}
+    if by_email:
+        for email, gym_id, count in db.session.query(
+                db.func.lower(PublicClassBooking.client_email), ClassSession.gym_settings_id,
+                db.func.count(PublicClassBooking.id)).join(
+                ClassSession, ClassSession.id == PublicClassBooking.session_id).filter(
+                db.func.lower(PublicClassBooking.client_email).in_(list(by_email)),
+                PublicClassBooking.status == 'confirmed', ClassSession.starts_at < before,
+                db.or_(PublicClassBooking.attended.is_(None), PublicClassBooking.attended.is_(True))).group_by(
+                db.func.lower(PublicClassBooking.client_email), ClassSession.gym_settings_id):
+            member = by_email.get(email)
+            if member and member.gym_settings_id == gym_id:
+                counts[member.id] = counts.get(member.id, 0) + count
+    return counts
+
+
+def _progress_flags(user):
+    """Lo mínimo de «Mis avances» para los avisos de la página: controles, si toca uno y el festejo reciente."""
+    if (user.role or 'cliente') != 'cliente':
+        return None
+    dates = [d for d, in db.session.query(ProgressCheck.taken_on).filter_by(user_id=user.id)]
+    attended = attended_counts([user]).get(user.id, 0)
+    return {'checks': len(dates), 'due': progress_rules.is_due(dates, local_now().date()), 'attended': attended,
+            'milestone': progress_rules.fresh_milestone(attended, slack=5)}
+
+
+def _serialize_progress(user, checks, today, with_photos_url=None):
+    dates = [c.taken_on for c in checks]
+    answers = [{'back': c.back, 'energy': c.energy, 'flexibility': c.flexibility} for c in checks]
+    due = progress_rules.next_due(dates)
+    attended = attended_counts([user]).get(user.id, 0)
+    return {
+        'checks': [{'id': c.id, 'taken_on': c.taken_on.isoformat(), 'has_photo': bool(c.photo_file),
+                    'back': c.back, 'energy': c.energy, 'flexibility': c.flexibility, 'note': c.note,
+                    'photo_url': with_photos_url(c) if (with_photos_url and c.photo_file) else None}
+                   for c in checks],
+        'comparison': progress_rules.comparison(answers[0], answers[-1]) if len(answers) > 1 else [],
+        'months': progress_rules.months_between(dates[0], today) if dates else 0,
+        'next_due': due.isoformat() if due else None,
+        'due': progress_rules.is_due(dates, today),
+        'shared': bool(user.progress_shared),
+        'attended': attended,
+        'next_milestone': progress_rules.next_milestone(attended),
+        'questions': list(progress_rules.QUESTIONS),
+    }
+
+
+def send_progress_notices(now=None):
+    """Avisos de avances por la app: el control de avance (a los 3 meses del antes, después cada 5)
+    y el festejo de clases cumplidas. Cada uno una sola vez (`push_notices`). Sin fotos ni respuestas."""
+    now = now or local_now()
+    today = now.date()
+    sent = 0
+    subscribed = db.session.query(PushSubscription.user_id)
+    members = User.query.filter(User.role == 'cliente', User.id.in_(subscribed)).all()
+    if not members:
+        return 0
+    checks = {}
+    for user_id, taken_on in db.session.query(ProgressCheck.user_id, ProgressCheck.taken_on).filter(
+            ProgressCheck.user_id.in_([m.id for m in members])):
+        checks.setdefault(user_id, []).append(taken_on)
+    counts = attended_counts(members, now)
+    gyms = {}
+    for member in members:
+        gym = gyms.setdefault(member.gym_settings_id, db.session.get(GymSettings, member.gym_settings_id)
+                              if member.gym_settings_id else None)
+        dates = checks.get(member.id, [])
+        if progress_rules.is_due(dates, today):
+            due = progress_rules.next_due(dates)
+            if claim_notice(member.id, 'progress_check', due.isoformat()):
+                db.session.commit()
+                sent += send_push_now([member.id], progress_rules.reminder_message(
+                    len(dates), progress_rules.months_between(max(dates), today)),
+                    url=gym_app_url(gym, 'ver=avances'), tag='progress-check')
+        count = counts.get(member.id, 0)
+        reached = progress_rules.fresh_milestone(count)
+        if reached and claim_notice(member.id, 'milestone', str(reached)):
+            db.session.commit()
+            sent += send_push_now([member.id], progress_rules.milestone_message(reached, gym.gym_name if gym else ''),
+                                  url=gym_app_url(gym, 'ver=avances'), tag='milestone')
+    db.session.commit()
+    return sent
+
+
 def materialize_recurring_class_sessions(gym_settings_id, horizon_days):
     if not gym_settings_id or not isinstance(horizon_days, int) or horizon_days <= 0:
         return
@@ -2071,6 +2259,10 @@ def register():
 
     if not email or not password or not name:
         return build_error_response('Nombre, email y contraseña son obligatorios', 400, 'validation_error')
+    details, detail_errors = validate_self_details(
+        {k: data.get(k) for k in ('birth_date', 'phone') if data.get(k) not in (None, '')}, local_now().date())
+    if detail_errors:
+        return build_error_response(next(iter(detail_errors.values())), 400, 'validation_error')
 
     gym_settings = None
     gym_settings_id = data.get('gym_settings_id')
@@ -2099,6 +2291,8 @@ def register():
         last_name=last_name,
         avatar_initials=initials,
         gym_settings_id=gym_settings.id,
+        birth_date=details.get('birth_date'),
+        phone=details.get('phone'),
     )
     
     db.session.add(user)
@@ -2522,9 +2716,12 @@ def get_current_user():
         'target_weight': user.target_weight,
         'height': user.height,
         'branch_id': user.branch_id,
+        'birth_date': user.birth_date.isoformat() if user.birth_date else None,
+        'phone': user.phone,
         'role': user.role or 'cliente',
         'has_intake': (user.role or 'cliente') == 'cliente'
                       and db.session.query(MemberIntake.id).filter_by(user_id=user.id).first() is not None,
+        'progress': _progress_flags(user),
     })
 
 
@@ -2569,6 +2766,135 @@ def get_my_account():
         'plans': _public_membership_types(gym.id) if gym else [],
         'gym': {'name': gym.gym_name if gym else '', 'whatsapp': whatsapp_number(gym.phone) if gym else None},
     })
+
+
+@app.route('/api/me/details', methods=['PUT'])
+@jwt_required()
+def update_my_details():
+    """La alumna carga su cumpleaños y su celular (el estudio los usa para saludarla y escribirle)."""
+    user = get_authenticated_user()
+    if not user:
+        return build_error_response('Usuario no encontrado', 404, 'not_found')
+    data = request.get_json(silent=True) or {}
+    changes, errors = validate_self_details(data, local_now().date())
+    if errors:
+        return jsonify({'success': False, 'error': next(iter(errors.values())), 'errors': errors,
+                        'code': 'validation_error'}), 400
+    for key, value in changes.items():
+        setattr(user, key, value)
+    if changes:
+        create_audit_log('self_details_updated', 'user', user.id, actor_user_id=user.id, detail=','.join(sorted(changes)))
+    db.session.commit()
+    return jsonify({'success': True, 'birth_date': user.birth_date.isoformat() if user.birth_date else None,
+                    'phone': user.phone})
+
+
+@app.route('/api/me/progress', methods=['GET'])
+@jwt_required()
+def get_my_progress():
+    """«Mis avances»: controles (el primero es el antes), comparación, próximo control y clases cumplidas."""
+    user = get_authenticated_user()
+    if not user or (user.role or 'cliente') != 'cliente':
+        return build_error_response('Solo para alumnas', 403, 'forbidden')
+    checks = ProgressCheck.query.filter_by(user_id=user.id).order_by(ProgressCheck.taken_on, ProgressCheck.id).all()
+    return jsonify(_serialize_progress(user, checks, local_now().date()))
+
+
+@app.route('/api/me/progress', methods=['POST'])
+@jwt_required()
+def create_my_progress():
+    """Nuevo control: foto opcional (multipart `photo`) y respuestas `back`, `energy`, `flexibility` (1 a 5), `note`."""
+    user = get_authenticated_user()
+    if not user or (user.role or 'cliente') != 'cliente':
+        return build_error_response('Solo para alumnas', 403, 'forbidden')
+    upload = request.files.get('photo')
+    has_photo = bool(upload and upload.filename)
+    values, errors = progress_rules.validate_check(request.form, has_photo)
+    if errors:
+        return jsonify({'success': False, 'error': next(iter(errors.values())), 'errors': errors,
+                        'code': 'validation_error'}), 400
+    today = local_now().date()
+    if ProgressCheck.query.filter_by(user_id=user.id, taken_on=today).count() >= 3:
+        return build_error_response('Ya cargaste varios controles hoy. Probá mañana.', 429, 'too_many')
+    filename = None
+    if has_photo:
+        filename, error = save_progress_photo(upload)
+        if error:
+            return build_error_response(error, 400, 'validation_error')
+    check = ProgressCheck(user_id=user.id, gym_settings_id=user.gym_settings_id, taken_on=today, photo_file=filename,
+                          back=values['back'], energy=values['energy'], flexibility=values['flexibility'],
+                          note=values['note'])
+    db.session.add(check)
+    db.session.flush()
+    create_audit_log('progress_check_created', 'progress_check', check.id, actor_user_id=user.id,
+                     detail='photo' if filename else 'answers')
+    db.session.commit()
+    checks = ProgressCheck.query.filter_by(user_id=user.id).order_by(ProgressCheck.taken_on, ProgressCheck.id).all()
+    return jsonify({'success': True, **_serialize_progress(user, checks, today)}), 201
+
+
+@app.route('/api/me/progress/<int:check_id>', methods=['DELETE'])
+@jwt_required()
+def delete_my_progress(check_id):
+    user = get_authenticated_user()
+    check = ProgressCheck.query.filter_by(id=check_id, user_id=user.id if user else 0).first()
+    if not check:
+        return build_error_response('Control no encontrado', 404, 'not_found')
+    delete_progress_photo(check.photo_file)
+    db.session.delete(check)
+    create_audit_log('progress_check_deleted', 'progress_check', check_id, actor_user_id=user.id)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@app.route('/api/me/progress/<int:check_id>/photo', methods=['GET'])
+@jwt_required()
+def get_my_progress_photo(check_id):
+    user = get_authenticated_user()
+    check = ProgressCheck.query.filter_by(id=check_id, user_id=user.id if user else 0).first()
+    if not check:
+        return build_error_response('Control no encontrado', 404, 'not_found')
+    return send_progress_photo(check)
+
+
+@app.route('/api/me/progress/share', methods=['PUT'])
+@jwt_required()
+def share_my_progress():
+    """La alumna elige si el estudio ve sus avances."""
+    user = get_authenticated_user()
+    if not user or (user.role or 'cliente') != 'cliente':
+        return build_error_response('Solo para alumnas', 403, 'forbidden')
+    shared = (request.get_json(silent=True) or {}).get('shared') is True
+    user.progress_shared = shared
+    create_audit_log('progress_share_changed', 'user', user.id, actor_user_id=user.id, detail=f'shared={shared}')
+    db.session.commit()
+    return jsonify({'success': True, 'shared': shared})
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/progress', methods=['GET'])
+@jwt_required()
+def get_member_progress(member_id):
+    """Avances de la alumna para el estudio: las clases cumplidas siempre; fotos y respuestas solo si ella comparte."""
+    _admin, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    attended = attended_counts([member]).get(member.id, 0)
+    if not member.progress_shared:
+        return jsonify({'shared': False, 'attended': attended, 'next_milestone': progress_rules.next_milestone(attended)})
+    checks = ProgressCheck.query.filter_by(user_id=member.id).order_by(ProgressCheck.taken_on, ProgressCheck.id).all()
+    return jsonify(_serialize_progress(member, checks, local_now().date()))
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/progress/<int:check_id>/photo', methods=['GET'])
+@jwt_required()
+def get_member_progress_photo(member_id, check_id):
+    _admin, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    check = ProgressCheck.query.filter_by(id=check_id, user_id=member.id).first()
+    if not member.progress_shared or not check:
+        return build_error_response('Foto no encontrada', 404, 'not_found')
+    return send_progress_photo(check)
 
 
 @app.route('/api/me/suggested-class', methods=['GET'])

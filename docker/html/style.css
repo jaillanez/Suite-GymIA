@@ -86,7 +86,8 @@ body {
     text-transform: uppercase;
 }
 
-.input-group input {
+.input-group input,
+.input-group select {
     width: 100%;
     padding: 13px 14px;
     border: 1.5px solid #ddd;
@@ -97,7 +98,8 @@ body {
     transition: border-color 0.2s, background 0.2s;
 }
 
-.input-group input:focus {
+.input-group input:focus,
+.input-group select:focus {
     border-color: #1a5f66;
     background: #fff;
 }

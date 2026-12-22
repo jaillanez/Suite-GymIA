@@ -5,6 +5,7 @@ y la persistencia quedan en los endpoints de app.py.
 """
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 from typing import Any
 
@@ -81,6 +82,35 @@ def validate_member_update(data: dict[str, Any], today: date | None = None) -> t
         errors['birth_date'] = 'Fecha de nacimiento fuera de rango.'
         changes.pop('birth_date', None)
 
+    return changes, errors
+
+
+def validate_self_details(data: dict[str, Any], today: date | None = None) -> tuple[dict[str, Any], dict[str, str]]:
+    """Lo que la alumna carga sola (al inscribirse o en «Mi cuenta»): su cumpleaños y su celular.
+    Un valor vacío borra el dato. Devuelve (cambios, errores por campo)."""
+    today = today or date.today()
+    changes: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    if 'birth_date' in data:
+        try:
+            birth = parse_date(data['birth_date'])
+        except ValueError:
+            errors['birth_date'] = 'La fecha de cumpleaños no es válida.'
+        else:
+            age = age_on(birth, today) if birth else None
+            if birth and (birth > today or age is None or not 3 <= age <= 110):
+                errors['birth_date'] = 'Revisá la fecha de cumpleaños (con el año en que naciste).'
+            else:
+                changes['birth_date'] = birth
+    if 'phone' in data:
+        phone = ' '.join(str(data['phone'] or '').split())
+        digits = re.sub(r'\D', '', phone)
+        if not phone:
+            changes['phone'] = None
+        elif len(phone) > 50 or not 8 <= len(digits) <= 15 or re.search(r'[^\d\s()+\-.]', phone):
+            errors['phone'] = 'Revisá el celular: con característica, por ejemplo 264 471-4106.'
+        else:
+            changes['phone'] = phone
     return changes, errors
 
 

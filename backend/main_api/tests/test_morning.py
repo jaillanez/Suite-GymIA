@@ -82,6 +82,10 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result['push'], 'Hoy no hay clases. 2 cumples esta semana.')
         self.assertNotIn('Ana', result['push'])
 
+    def test_milestones(self):
+        result = morning.build_summary({'milestones': [{'name': 'Ana P.', 'count': 50}]}, TODAY)
+        self.assertEqual(result['items'][0]['text'], 'Ayer Ana P. llegó a 50 clases. ¡Felicitala!')
+
     def test_many_names_are_cut(self):
         self.assertEqual(morning._names(['A', 'B', 'C', 'D', 'E', 'F']), 'A, B, C, D y 2 más')
         self.assertEqual(morning._names(['A', 'B']), 'A y B')

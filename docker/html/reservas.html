@@ -168,6 +168,62 @@
         .intake-advice { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.5; }
         .intake-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; align-items: center; }
         .intake-actions button.link { background: none; color: var(--text-muted); font-weight: 600; padding: 6px; }
+        .nudge.celebrate { background: linear-gradient(135deg, #fff4dc, #e8f4f3); border-color: #f3c77a; }
+        .progress-classes { padding: 14px 16px; border-radius: 14px; background: var(--bg); margin-bottom: 14px; }
+        .progress-classes strong { font-size: 26px; }
+        .progress-classes small { display: block; margin-top: 6px; font-size: 13px; color: var(--text-muted, #666); }
+        .progress-bar { height: 8px; border-radius: 999px; background: rgba(0,0,0,0.08); margin-top: 8px; overflow: hidden; }
+        .progress-bar span { display: block; height: 100%; background: var(--primary); border-radius: inherit; }
+        .progress-intro { padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border); margin-bottom: 14px; }
+        .progress-intro p { margin: 0 0 8px; line-height: 1.45; }
+        .progress-intro p strong { display: block; font-size: 16px; margin-bottom: 4px; }
+        .progress-intro ul { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
+        .progress-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+        .progress-photo { margin: 0; }
+        .progress-photo img, .progress-photo-slot, .progress-photo-missing { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 12px; display: grid; place-items: center; background: var(--bg); color: var(--text-muted, #666); font-size: 13px; text-align: center; }
+        .progress-photo-slot img { width: 100%; height: 100%; object-fit: cover; border-radius: 12px; }
+        .progress-photo figcaption { font-size: 13px; margin-top: 6px; }
+        .progress-changes { list-style: none; padding: 0; margin: 0 0 10px; display: grid; gap: 6px; }
+        .progress-changes li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-size: 14px; }
+        .progress-changes li strong { margin-left: auto; }
+        .progress-due { padding: 12px 14px; border-radius: 12px; background: #fff7ea; border: 1px solid #f3c77a; font-weight: 700; margin: 10px 0; }
+        .progress-form-wrap { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+        .progress-form-wrap > summary { cursor: pointer; font-size: 16px; font-weight: 700; }
+        .progress-form { display: grid; gap: 12px; margin-top: 12px; }
+        .progress-file { display: block; cursor: pointer; }
+        .progress-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+        .progress-file span { display: block; padding: 14px; border: 2px dashed var(--border); border-radius: 12px; text-align: center; font-weight: 700; }
+        .progress-file input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+        .progress-preview { width: 140px; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 12px; }
+        .progress-q { border: none; padding: 0; margin: 0; }
+        .progress-q legend { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+        .progress-q legend small { font-weight: 400; color: var(--text-muted, #666); }
+        .progress-scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+        .progress-scale label { cursor: pointer; }
+        .progress-scale input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+        .progress-scale span { display: grid; place-items: center; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; font-weight: 700; }
+        .progress-scale input:checked + span { background: var(--primary); color: #fff; border-color: var(--primary); }
+        .progress-scale input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+        .progress-scale-hints { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted, #666); margin-top: 4px; }
+        .progress-note { display: grid; gap: 4px; font-size: 14px; font-weight: 600; }
+        .progress-note textarea { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font: inherit; font-weight: 400; resize: vertical; }
+        .progress-status { margin: 0; font-size: 14px; min-height: 1em; }
+        .progress-status.ok { color: #15803d; margin-bottom: 10px; }
+        .progress-status.error { color: #b91c1c; }
+        .progress-share { display: flex; gap: 10px; align-items: flex-start; margin-top: 18px; padding: 12px 14px; border-radius: 12px; background: var(--bg); font-size: 14px; line-height: 1.45; cursor: pointer; }
+        .progress-share input { margin-top: 3px; width: 18px; height: 18px; flex-shrink: 0; }
+        .progress-share strong { display: block; }
+        .progress-history { margin-top: 14px; font-size: 14px; }
+        .progress-history summary { cursor: pointer; font-weight: 600; }
+        .progress-history ul { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+        .progress-history li { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+        .progress-history .link { background: none; border: none; color: #b91c1c; text-decoration: underline; cursor: pointer; font: inherit; }
+        .account-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; }
+        .account-details label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+        .account-details input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font: inherit; color: inherit; }
+        .account-details-status { margin-top: 8px; font-size: 13px; min-height: 1em; }
+        .account-details-status.ok { color: #15803d; }
+        .account-details-status.error { color: #b91c1c; }
         .account-renew { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
         .account-renew select { flex: 1 1 220px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font: inherit; }
         .account-renew a { padding: 12px 16px; border-radius: 10px; background: #25d366; color: #fff; font-weight: 700; text-decoration: none; }

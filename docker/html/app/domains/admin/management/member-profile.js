@@ -1,4 +1,5 @@
 import { escapeHtml } from "../../../core/security/html.js";
+import { apiCallRaw } from "../../../infrastructure/http/api-client.js";
 import { canVoidMovement } from "../../../core/auth/current-user.js";
 import { amountInputValue, METHOD_LABELS, methodOptions, showFieldErrors, todayIso } from "./payment-fields.js";
 import { describeClasses, describeDuration, formatIsoDate, formatPrice, newIdempotencyKey, periodEnd } from "./membership-types.js";
@@ -153,6 +154,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
         </form>
 
         <div data-role="intake"></div>
+        <div data-role="progress"></div>
 
         ${renderMembership(member)}
 
@@ -182,6 +184,7 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
     bindPlanActions(member);
     bindPayments(member);
     loadIntake(member);
+    loadProgress(member);
     box.querySelector("#member-field-name")?.focus();
   }
 
@@ -205,6 +208,50 @@ export function createMemberProfileHandlers({ apiCall, onSaved }) {
           ${row("Comentario", intake.notes)}
         </div>
       </div>`;
+  }
+
+  async function loadProgress(member) {
+    const response = await apiCall(`/v1/admin/members/${encodeURIComponent(member.id)}/progress`);
+    const slot = ensureDialog().querySelector('[data-role="progress"]');
+    if (!slot || !response || response.error) return;
+    const next = response.next_milestone ? ` · próximo festejo a las ${Number(response.next_milestone)}` : "";
+    const classes = `<p style="font-size:13px; margin-top:6px;">💪 <strong>${Number(response.attended)}</strong> ${response.attended === 1 ? "clase cumplida" : "clases cumplidas"}${next}.</p>`;
+    if (!response.shared) {
+      slot.innerHTML = `<div style="${SECTION}"><h4 style="font-size:14px;">📸 Avances</h4>${classes}
+        <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">Sus fotos y respuestas son privadas. Las vas a ver acá si ella elige compartirlas desde «Mis avances».</p></div>`;
+      return;
+    }
+    const checks = response.checks || [];
+    const first = checks.find((c) => c.has_photo);
+    const last = [...checks].reverse().find((c) => c.has_photo && c !== first);
+    const photo = (check, label) => check
+      ? `<figure style="margin:0;"><div data-photo="${Number(check.id)}" data-alt="${escapeHtml(label)}" style="aspect-ratio:3/4; border-radius:10px; background:var(--bg3); display:grid; place-items:center; font-size:12px; color:var(--text-muted); overflow:hidden;">Cargando...</div>
+         <figcaption style="font-size:12px; margin-top:4px;"><strong>${escapeHtml(label)}</strong> · ${escapeHtml(formatIsoDate(check.taken_on))}</figcaption></figure>`
+      : "";
+    const changes = (response.comparison || []).map((r) => `<li>${escapeHtml(r.short)}: <strong>${Number(r.before)} → ${Number(r.after)}</strong> ${r.change === "mejor" ? "⬆️" : r.change === "igual" ? "＝" : "⬇️"}</li>`).join("");
+    slot.innerHTML = `
+      <div style="${SECTION}">
+        <h4 style="font-size:14px;">📸 Avances <span style="font-size:11px; color:var(--text-muted); font-weight:400;">· compartidos por ella</span></h4>
+        ${classes}
+        ${first ? `<div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; max-width:360px;">${photo(first, "Antes")}${photo(last, "Ahora")}</div>` : ""}
+        ${changes ? `<ul style="margin:8px 0 0; padding-left:18px; font-size:13px;">${changes}</ul>` : ""}
+        <p style="font-size:12px; color:var(--text-muted); margin-top:6px;">${checks.length ? `${checks.length} ${checks.length === 1 ? "control" : "controles"}` : "Todavía no cargó controles"}${response.next_due ? ` · próximo: ${escapeHtml(formatIsoDate(response.next_due))}` : ""}.</p>
+      </div>`;
+    slot.querySelectorAll("[data-photo]").forEach(async (box) => {
+      try {
+        const res = await apiCallRaw(`/v1/admin/members/${encodeURIComponent(member.id)}/progress/${box.dataset.photo}/photo`);
+        if (!res.ok) throw new Error("sin foto");
+        const url = URL.createObjectURL(await res.blob());
+        const img = document.createElement("img");
+        img.alt = box.dataset.alt;
+        img.style.cssText = "width:100%; height:100%; object-fit:cover;";
+        img.addEventListener("load", () => URL.revokeObjectURL(url), { once: true });
+        img.src = url;
+        box.replaceChildren(img);
+      } catch (_error) {
+        box.textContent = "No se pudo cargar la foto";
+      }
+    });
   }
 
   function renderMembership(member) {
