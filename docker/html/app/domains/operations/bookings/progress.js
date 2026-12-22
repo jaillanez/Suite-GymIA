@@ -53,11 +53,19 @@ export async function loadPhoto(slot, endpoint) {
 }
 
 /**
- * @param {{ render: (html: string) => void, onChanged?: (progress: object) => void }} deps
+ * @param {{ render: (html: string) => void, onChanged?: (progress: object) => void, onNeedPassword?: () => void }} deps
  */
-export async function renderProgress({ render, onChanged }) {
+export async function renderProgress({ render, onChanged, onNeedPassword }) {
   render('<h3>Mis avances</h3><p class="feature-note">Cargando...</p>');
   let data = await apiCall("/me/progress");
+  if (data?.code === "own_password_required") {
+    render(`<h3>Mis avances</h3>
+      <div class="progress-intro"><p><strong>🔒 Primero, tu propia contraseña</strong>
+      Tu contraseña la cargó el estudio. Para que nadie más pueda ver tus fotos, elegí una nueva que sepas solo vos.</p>
+      <button type="button" class="intake-submit" id="progress-own-password">Cambiar mi contraseña</button></div>`);
+    document.getElementById("progress-own-password")?.addEventListener("click", () => onNeedPassword?.());
+    return;
+  }
   if (!data?.questions) {
     render(`<h3>Mis avances</h3><p class="feature-note">${escapeHtml(data?.error || "No se pudo cargar. Probá de nuevo en un rato.")}</p>`);
     return;

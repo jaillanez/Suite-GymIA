@@ -325,6 +325,9 @@ class User(db.Model):
     gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=True)
     # La alumna elige si el estudio ve sus avances (fotos y respuestas). Por defecto, no.
     progress_shared = db.Column(db.Boolean, default=False, nullable=False)
+    # True si la contraseña la puso el estudio: hasta que la alumna elija la suya, «Mis avances» queda cerrado
+    # (así nadie del estudio entra como ella a ver sus fotos privadas).
+    password_by_staff = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -867,6 +870,24 @@ def ensure_schema_updates():
     if 'app_access_enabled' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN app_access_enabled BOOLEAN DEFAULT TRUE'))
         db.session.execute(text('UPDATE users SET app_access_enabled = TRUE WHERE app_access_enabled IS NULL'))
+        db.session.commit()
+    if 'password_by_staff' not in user_columns:
+        db.session.execute(text('ALTER TABLE users ADD COLUMN password_by_staff BOOLEAN NOT NULL DEFAULT FALSE'))
+        # Falla cerrado: las alumnas que ya existían quedan marcadas, salvo las que cambiaron su contraseña ellas
+        # mismas después de la última vez que se la puso el estudio (según la auditoría).
+        db.session.execute(text("""
+            UPDATE users u SET password_by_staff = TRUE
+            WHERE COALESCE(u.role, 'cliente') = 'cliente'
+              AND NOT EXISTS (
+                SELECT 1 FROM audit_logs own
+                WHERE own.action = 'password_changed' AND own.actor_user_id = u.id
+                  AND own.entity_id = CAST(u.id AS VARCHAR)
+                  AND own.created_at > COALESCE((
+                    SELECT MAX(staff.created_at) FROM audit_logs staff
+                    WHERE staff.action = 'member_password_set_by_admin' AND staff.entity_id = CAST(u.id AS VARCHAR)
+                  ), TIMESTAMP '1900-01-01')
+              )
+        """))
         db.session.commit()
     if 'progress_shared' not in user_columns:
         db.session.execute(text('ALTER TABLE users ADD COLUMN progress_shared BOOLEAN NOT NULL DEFAULT FALSE'))
@@ -2018,6 +2039,8 @@ def send_use_classes_reminders(now=None):
 
 PROGRESS_PHOTO_MAX_BYTES = 12 * 1024 * 1024
 PROGRESS_PHOTO_MAX_SIDE = 1280
+PROGRESS_JPEG_MAX_PIXELS = 80_000_000   # cámaras de 50 MP entran; el JPEG se decodifica achicado
+PROGRESS_OTHER_MAX_PIXELS = 25_000_000  # PNG y WEBP se decodifican enteros
 
 
 def progress_folder():
@@ -2030,22 +2053,37 @@ def progress_folder():
 def save_progress_photo(upload):
     """Guarda la foto achicada, derecha y sin los datos ocultos del celular (lugar, fecha, modelo). Devuelve
     (nombre_de_archivo, None) o (None, error)."""
+    import warnings
+    from io import BytesIO
     from PIL import Image, ImageOps, UnidentifiedImageError
     data = upload.read(PROGRESS_PHOTO_MAX_BYTES + 1)
     if len(data) > PROGRESS_PHOTO_MAX_BYTES:
         return None, 'La foto es muy pesada (máximo 12 MB).'
     try:
-        from io import BytesIO
-        with Image.open(BytesIO(data)) as image:
-            if image.format not in ('JPEG', 'PNG', 'WEBP', 'MPO'):
-                return None, 'Subí la foto en JPG, PNG o WEBP.'
-            image = ImageOps.exif_transpose(image)
-            image = image.convert('RGB')
-            image.thumbnail((PROGRESS_PHOTO_MAX_SIDE, PROGRESS_PHOTO_MAX_SIDE))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            # JPEG también abre las MPO (fotos dobles de algunos celulares).
+            with Image.open(BytesIO(data), formats=('JPEG', 'PNG', 'WEBP')) as image:
+                # Open lee solo el encabezado: se rechazan las imágenes gigantes antes de decodificarlas.
+                jpeg = image.format in ('JPEG', 'MPO')
+                if image.width * image.height > (PROGRESS_JPEG_MAX_PIXELS if jpeg else PROGRESS_OTHER_MAX_PIXELS):
+                    return None, 'La foto es demasiado grande. Probá con otra o sacala de nuevo.'
+                if jpeg:  # el JPEG se decodifica ya achicado: menos memoria
+                    image.draft('RGB', (PROGRESS_PHOTO_MAX_SIDE * 2, PROGRESS_PHOTO_MAX_SIDE * 2))
+                orientation = image.getexif().get(0x0112)
+                image.thumbnail((PROGRESS_PHOTO_MAX_SIDE, PROGRESS_PHOTO_MAX_SIDE))
+                image = image.convert('RGB')
+                if orientation:
+                    exif = image.getexif()
+                    exif[0x0112] = orientation
+                    image.info['exif'] = exif.tobytes()
+                image = ImageOps.exif_transpose(image)
             filename = f'{uuid.uuid4().hex}.jpg'
             # Sin exif=...: se guarda una imagen nueva, sin los metadatos del original.
             image.save(os.path.join(progress_folder(), filename), 'JPEG', quality=85, optimize=True)
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        return None, 'La foto es demasiado grande. Probá con otra o sacala de nuevo.'
+    except (UnidentifiedImageError, OSError, ValueError):
         return None, 'No pudimos leer la foto. Probá con otra.'
     return filename, None
 
@@ -2094,6 +2132,17 @@ def attended_counts(users, before=None):
     return counts
 
 
+def _progress_owner():
+    """(alumna, None) o (None, error). Si la contraseña la puso el estudio, primero tiene que elegir la suya."""
+    user = get_authenticated_user()
+    if not user or (user.role or 'cliente') != 'cliente':
+        return None, build_error_response('Solo para alumnas', 403, 'forbidden')
+    if user.password_by_staff:
+        return None, build_error_response(
+            'Para cuidar tus fotos, primero elegí tu propia contraseña en «Perfil».', 403, 'own_password_required')
+    return user, None
+
+
 def _progress_flags(user):
     """Lo mínimo de «Mis avances» para los avisos de la página: controles, si toca uno y el festejo reciente."""
     if (user.role or 'cliente') != 'cliente':
@@ -2101,6 +2150,7 @@ def _progress_flags(user):
     dates = [d for d, in db.session.query(ProgressCheck.taken_on).filter_by(user_id=user.id)]
     attended = attended_counts([user]).get(user.id, 0)
     return {'checks': len(dates), 'due': progress_rules.is_due(dates, local_now().date()), 'attended': attended,
+            'locked': bool(user.password_by_staff),
             'milestone': progress_rules.fresh_milestone(attended, slack=5)}
 
 
@@ -2793,9 +2843,9 @@ def update_my_details():
 @jwt_required()
 def get_my_progress():
     """«Mis avances»: controles (el primero es el antes), comparación, próximo control y clases cumplidas."""
-    user = get_authenticated_user()
-    if not user or (user.role or 'cliente') != 'cliente':
-        return build_error_response('Solo para alumnas', 403, 'forbidden')
+    user, error = _progress_owner()
+    if error:
+        return error
     checks = ProgressCheck.query.filter_by(user_id=user.id).order_by(ProgressCheck.taken_on, ProgressCheck.id).all()
     return jsonify(_serialize_progress(user, checks, local_now().date()))
 
@@ -2804,9 +2854,9 @@ def get_my_progress():
 @jwt_required()
 def create_my_progress():
     """Nuevo control: foto opcional (multipart `photo`) y respuestas `back`, `energy`, `flexibility` (1 a 5), `note`."""
-    user = get_authenticated_user()
-    if not user or (user.role or 'cliente') != 'cliente':
-        return build_error_response('Solo para alumnas', 403, 'forbidden')
+    user, error = _progress_owner()
+    if error:
+        return error
     upload = request.files.get('photo')
     has_photo = bool(upload and upload.filename)
     values, errors = progress_rules.validate_check(request.form, has_photo)
@@ -2836,8 +2886,10 @@ def create_my_progress():
 @app.route('/api/me/progress/<int:check_id>', methods=['DELETE'])
 @jwt_required()
 def delete_my_progress(check_id):
-    user = get_authenticated_user()
-    check = ProgressCheck.query.filter_by(id=check_id, user_id=user.id if user else 0).first()
+    user, error = _progress_owner()
+    if error:
+        return error
+    check = ProgressCheck.query.filter_by(id=check_id, user_id=user.id).first()
     if not check:
         return build_error_response('Control no encontrado', 404, 'not_found')
     delete_progress_photo(check.photo_file)
@@ -2850,8 +2902,10 @@ def delete_my_progress(check_id):
 @app.route('/api/me/progress/<int:check_id>/photo', methods=['GET'])
 @jwt_required()
 def get_my_progress_photo(check_id):
-    user = get_authenticated_user()
-    check = ProgressCheck.query.filter_by(id=check_id, user_id=user.id if user else 0).first()
+    user, error = _progress_owner()
+    if error:
+        return error
+    check = ProgressCheck.query.filter_by(id=check_id, user_id=user.id).first()
     if not check:
         return build_error_response('Control no encontrado', 404, 'not_found')
     return send_progress_photo(check)
@@ -2861,9 +2915,9 @@ def get_my_progress_photo(check_id):
 @jwt_required()
 def share_my_progress():
     """La alumna elige si el estudio ve sus avances."""
-    user = get_authenticated_user()
-    if not user or (user.role or 'cliente') != 'cliente':
-        return build_error_response('Solo para alumnas', 403, 'forbidden')
+    user, error = _progress_owner()
+    if error:
+        return error
     shared = (request.get_json(silent=True) or {}).get('shared') is True
     user.progress_shared = shared
     create_audit_log('progress_share_changed', 'user', user.id, actor_user_id=user.id, detail=f'shared={shared}')
@@ -3107,6 +3161,7 @@ def change_password():
         return build_error_response('La nueva contraseña debe ser distinta a la actual', 400, 'validation_error')
 
     user.password = bcrypt.generate_password_hash(new_password).decode('utf-8')
+    user.password_by_staff = False
     # Cierra las otras sesiones; este dispositivo sigue con el token nuevo.
     revoke_sessions(user)
     create_audit_log('password_changed', 'user', user.id, actor_user_id=user.id)
@@ -4623,6 +4678,7 @@ def create_user_as_admin():
         gym_settings_id=gym_settings.id,
         branch_id=branch_id,
         app_access_enabled=bool(password),
+        password_by_staff=bool(password),
         # Todavía sin abono: con None se aplicaría el default 'mensual'.
         plan=null(),
         plan_status='inactive',
@@ -5170,6 +5226,7 @@ def set_member_password(member_id):
         return build_error_response(password_error, 400, 'validation_error')
 
     member.password = bcrypt.generate_password_hash(data['password']).decode('utf-8')
+    member.password_by_staff = True
     member.app_access_enabled = True
     revoke_sessions(member)
     create_audit_log('member_password_set_by_admin', 'user', entity_id=member.id, actor_user_id=admin_user.id)

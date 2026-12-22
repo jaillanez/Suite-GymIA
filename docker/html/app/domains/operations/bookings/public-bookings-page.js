@@ -1802,6 +1802,12 @@ async function openReservationFeature(feature, triggerButton) {
   if (feature === "avances") {
     await renderProgress({
       render: renderFeaturePanel,
+      onNeedPassword: async () => {
+        await openReservationFeature("perfil");
+        const field = document.getElementById("reservation-password-actual");
+        field?.scrollIntoView({ behavior: "smooth", block: "center" });
+        field?.focus();
+      },
       onChanged: (progress) => {
         if (currentUser?.progress) {
           currentUser.progress.checks = progress.checks.length;
