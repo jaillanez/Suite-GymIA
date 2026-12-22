@@ -47,6 +47,7 @@ import instructors as instructor_rules
 import intake as intake_rules
 import morning as morning_rules
 import drift as drift_rules
+import birthdays as birthday_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -1731,9 +1732,9 @@ def build_morning_summary(user, gym, now):
     limit = staff_branch_id(user, gym)
     if limit:
         clients = clients.filter(db.or_(User.branch_id == limit, User.branch_id.is_(None)))
-    birthdays = [_short_name(m.name, m.last_name) for m in clients.filter(
-        User.birth_date.isnot(None),
-        db.extract('month', User.birth_date) == today.month, db.extract('day', User.birth_date) == today.day)]
+    upcoming_birthdays = collect_birthdays(user, gym, today, days=7)['people']
+    birthdays = [p['name'] for p in upcoming_birthdays if p['group'] == 'hoy']
+    week_birthdays = [p for p in upcoming_birthdays if p['group'] in ('hoy', 'semana')]
     expiring = [{'name': _short_name(m.name, m.last_name), 'days_left': (m.plan_end_date - today).days}
                 for m in clients.filter(User.plan_status == 'active', User.plan_end_date >= today,
                                         User.plan_end_date <= today + timedelta(days=morning_rules.EXPIRING_DAYS))
@@ -1767,6 +1768,8 @@ def build_morning_summary(user, gym, now):
         'health': sorted(health, key=lambda h: h['at']),
         'first_timers': sorted(first_timers, key=lambda p: p['at']),
         'birthdays': birthdays,
+        'birthday_week': birthday_rules.week_line(week_birthdays, today),
+        'birthday_week_count': len(week_birthdays),
         'expiring': expiring,
         'unmarked_yesterday': len(with_bookings - marked),
         'holidays': holidays,
@@ -1778,6 +1781,47 @@ def build_morning_summary(user, gym, now):
 
 FOLLOWUP_CHANNELS = {'whatsapp': 'WhatsApp', 'llamada': 'Llamada', 'en_persona': 'En persona', 'otro': 'Otro'}
 FOLLOWUP_BACK_DAYS = 30
+FOLLOWUP_KINDS = ('drift', 'birthday')
+
+
+def collect_birthdays(user, gym, today, days=birthday_rules.AHEAD_DAYS):
+    """Cumpleaños de hoy a `days` días (alumnas del gimnasio, con la sucursal de recepción), con el saludo sugerido
+    y si ya la saludaron. También cuenta cuántas no tienen la fecha cargada."""
+    clients = User.query.filter(User.gym_settings_id == gym.id, User.role == 'cliente')
+    limit = staff_branch_id(user, gym)
+    if limit:
+        clients = clients.filter(db.or_(User.branch_id == limit, User.branch_id.is_(None)))
+    members = clients.all()
+    people = birthday_rules.upcoming([{'id': m.id, 'name': _short_name(m.name, m.last_name), 'birth_date': m.birth_date}
+                                      for m in members], today, days)
+    by_id = {m.id: m for m in members}
+    ids = [p['id'] for p in people] or [0]
+    greetings = {}
+    since = datetime.utcnow() - timedelta(days=days + birthday_rules.GREETED_EARLY_DAYS + 2)
+    for row in MemberFollowup.query.filter(MemberFollowup.gym_settings_id == gym.id, MemberFollowup.kind == 'birthday',
+                                           MemberFollowup.user_id.in_(ids), MemberFollowup.created_at >= since
+                                           ).order_by(MemberFollowup.created_at):
+        greetings.setdefault(row.user_id, []).append(row)
+    authors = {u.id: u.name for u in User.query.filter(
+        User.id.in_({r.created_by for rows in greetings.values() for r in rows if r.created_by} or {0}))}
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym.id)}
+    items = []
+    for person in people:
+        m = by_id[person['id']]
+        rows = [r for r in greetings.get(m.id, []) if birthday_rules.greeted([r.created_at.date()], person['date'])]
+        last = rows[-1] if rows else None
+        items.append({
+            'id': m.id, 'name': m.name, 'last_name': m.last_name, 'short_name': person['name'],
+            'date': person['date'].isoformat(), 'label': person['label'], 'group': person['group'],
+            'turning': person['turning'], 'whatsapp': whatsapp_number(m.phone),
+            'branch_name': branch_names.get(m.branch_id),
+            'greeting': birthday_rules.greeting(m.name, gym.gym_name),
+            'greeted': {'id': last.id, 'at': last.created_at.isoformat() + 'Z', 'channel': last.channel,
+                        'channel_label': FOLLOWUP_CHANNELS.get(last.channel, last.channel),
+                        'by': authors.get(last.created_by)} if last else None,
+        })
+    return {'today': today.isoformat(), 'items': items, 'people': people,
+            'missing': sum(1 for m in members if not m.birth_date), 'total': len(members)}
 
 
 def collect_drifting(user, gym, now):
@@ -1838,7 +1882,7 @@ def collect_drifting(user, gym, now):
 
     renewed = {r[0] for r in db.session.query(MembershipContract.user_id).filter(
         MembershipContract.user_id.in_(ids), MembershipContract.status == 'upcoming')}
-    followups = MemberFollowup.query.filter(MemberFollowup.gym_settings_id == gym.id,
+    followups = MemberFollowup.query.filter(MemberFollowup.gym_settings_id == gym.id, MemberFollowup.kind == 'drift',
                                             MemberFollowup.user_id.in_(ids)).order_by(MemberFollowup.created_at.desc()).all()
     last_followup = {}
     for row in followups:
@@ -5365,6 +5409,19 @@ def list_drifting_members():
     return jsonify(result)
 
 
+@app.route('/api/v1/admin/birthdays', methods=['GET'])
+@jwt_required()
+def list_birthdays():
+    """Cumpleaños de hoy, de esta semana y de las próximas, con el saludo listo para WhatsApp."""
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    result = collect_birthdays(admin_user, gym_settings, local_now().date())
+    result.pop('people')
+    return jsonify(result)
+
+
 @app.route('/api/v1/admin/members/<int:member_id>/followups', methods=['POST'])
 @jwt_required()
 def create_member_followup(member_id):
@@ -5374,17 +5431,20 @@ def create_member_followup(member_id):
         return error
     data = request.get_json(silent=True) or {}
     channel = str(data.get('channel') or 'whatsapp').strip()
+    kind = str(data.get('kind') or 'drift').strip()
+    if kind not in FOLLOWUP_KINDS:
+        return build_error_response('Tipo de contacto inválido', 400, 'validation_error')
     if channel not in FOLLOWUP_CHANNELS:
         return build_error_response('Elegí cómo la contactaste', 400, 'validation_error')
     note = ' '.join(str(data.get('note') or '').split())
     if len(note) > 300:
         return build_error_response('La nota puede tener hasta 300 letras', 400, 'validation_error')
-    row = MemberFollowup(gym_settings_id=member.gym_settings_id, user_id=member.id, kind='drift',
+    row = MemberFollowup(gym_settings_id=member.gym_settings_id, user_id=member.id, kind=kind,
                          channel=channel, note=note or None, created_by=admin_user.id)
     db.session.add(row)
     db.session.flush()
     create_audit_log('member_followup_created', 'member_followup', row.id, admin_user.id,
-                     json.dumps({'member_id': member.id, 'channel': channel}))
+                     json.dumps({'member_id': member.id, 'channel': channel, 'kind': kind}))
     db.session.commit()
     return jsonify({'success': True, 'id': row.id, 'created_at': row.created_at.isoformat() + 'Z'}), 201
 

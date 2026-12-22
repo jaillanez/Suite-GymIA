@@ -43,7 +43,7 @@ def build_summary(data, today: date) -> dict:
     """Arma el resumen.
 
     data: sessions [{time, capacity, booked, waitlist, started}], health [{name, time, conditions, careful}],
-    first_timers [{name, time}], birthdays [nombres], expiring [{name, days_left}], unmarked_yesterday (int),
+    first_timers [{name, time}], birthdays [nombres], birthday_week (texto del lunes) y birthday_week_count, expiring [{name, days_left}], unmarked_yesterday (int),
     holidays [{date, name, suspended}], drifting {pending, back}, user_name.
     Devuelve {title, headline, items: [{icon, text, page, tone}], push}.
     """
@@ -89,10 +89,13 @@ def build_summary(data, today: date) -> dict:
                       'page': 'admin-bookings', 'tone': 'good'})
 
     birthdays = data.get('birthdays') or []
-    if birthdays:
+    week_line = data.get('birthday_week')
+    if week_line:  # los lunes: la semana entera (incluye a quien cumple hoy)
+        items.append({'icon': '🎂', 'text': week_line, 'page': 'admin-birthdays', 'tone': 'good'})
+    elif birthdays:
         verb, cheer = ('cumple', '¡Saludala!') if len(birthdays) == 1 else ('cumplen', '¡Saludalas!')
         items.append({'icon': '🎂', 'text': f'{_end(f"Hoy {verb} {_names(birthdays)}")} {cheer}',
-                      'page': 'admin-users', 'tone': 'good'})
+                      'page': 'admin-birthdays', 'tone': 'good'})
 
     expiring = data.get('expiring') or []
     if expiring:
@@ -126,12 +129,13 @@ def build_summary(data, today: date) -> dict:
         'title': f'☀️ Buen día{", " + first_name if first_name else ""}',
         'headline': headline,
         'items': items,
-        'push': push_text(len(sessions), booked, len(first), len(birthdays), len(expiring), len(health), pending),
+        'push': push_text(len(sessions), booked, len(first), len(birthdays), len(expiring), len(health), pending,
+                          int(data.get('birthday_week_count') or 0) if week_line else 0),
         'worth_sending': bool(sessions or items),
     }
 
 
-def push_text(classes, booked, first, birthdays, expiring, health, drifting=0) -> str:
+def push_text(classes, booked, first, birthdays, expiring, health, drifting=0, week_birthdays=0) -> str:
     """«12 clases · 58 reservas. 2 primeras clases, 1 cumple y 3 abonos por vencer.» Sin nombres."""
     if not classes:
         lead = 'Hoy no hay clases.'
@@ -140,7 +144,8 @@ def push_text(classes, booked, first, birthdays, expiring, health, drifting=0) -
     extras = [x for x in (
         first and _plural(first, 'primera clase', 'primeras clases'),
         health and _plural(health, 'alumna para tener en cuenta', 'alumnas para tener en cuenta'),
-        birthdays and _plural(birthdays, 'cumple', 'cumples'),
+        week_birthdays and _plural(week_birthdays, 'cumple esta semana', 'cumples esta semana'),
+        not week_birthdays and birthdays and _plural(birthdays, 'cumple', 'cumples'),
         expiring and _plural(expiring, 'abono por vencer', 'abonos por vencer'),
         drifting and _plural(drifting, 'alumna para recuperar', 'alumnas para recuperar'),
     ) if x]

@@ -74,6 +74,12 @@ export function createDashboardRouter(handlers) {
       handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
       return;
     }
+    if (page === 'admin-birthdays') {
+      activateSection('section-admin-birthdays');
+      handlers.loadAdminBirthdays();
+      handlers.eventBus?.emit(APP_EVENTS.PAGE_CHANGED, { page });
+      return;
+    }
     if (page === 'admin-instructors') {
       activateSection('section-admin-instructors');
       handlers.loadAdminInstructors();

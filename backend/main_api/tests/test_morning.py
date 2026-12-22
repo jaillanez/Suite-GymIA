@@ -74,6 +74,14 @@ class SummaryTests(unittest.TestCase):
         one = morning.build_summary({'drifting': {'pending': 1, 'back': 0}}, TODAY)
         self.assertEqual(one['items'][0]['text'], '1 alumna se está alejando. Un mensaje a tiempo ayuda a que vuelva.')
 
+    def test_monday_birthday_week(self):
+        result = morning.build_summary({'birthdays': ['Ana P.'], 'birthday_week': 'Esta semana cumplen Ana P. (hoy) y Sol M. (viernes 25/12). Un saludo a tiempo hace sentir parte.',
+                                        'birthday_week_count': 2}, TODAY)
+        self.assertEqual(len(result['items']), 1)  # no repite «Hoy cumple»
+        self.assertEqual(result['items'][0]['page'], 'admin-birthdays')
+        self.assertEqual(result['push'], 'Hoy no hay clases. 2 cumples esta semana.')
+        self.assertNotIn('Ana', result['push'])
+
     def test_many_names_are_cut(self):
         self.assertEqual(morning._names(['A', 'B', 'C', 'D', 'E', 'F']), 'A, B, C, D y 2 más')
         self.assertEqual(morning._names(['A', 'B']), 'A y B')

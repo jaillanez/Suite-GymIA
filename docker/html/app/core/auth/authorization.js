@@ -18,6 +18,7 @@ export const PAGE_ACCESS_RULES = {
   'admin-assistant': ['admin', 'recepcion'],
   'admin-reminders': ['admin', 'recepcion'],
   'admin-drift': ['admin', 'recepcion'],
+  'admin-birthdays': ['admin', 'recepcion'],
   'admin-instructors': ['admin', 'recepcion'],
   'admin-staff': ['admin'],
   'admin-memberships': ['admin'],
