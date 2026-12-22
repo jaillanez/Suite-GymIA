@@ -17,6 +17,7 @@ export const PAGE_META = {
   'admin-cash': { title: 'Caja', accent: '' },
   'admin-assistant': { title: 'Pedile a', accent: BRAND.assistantName },
   'admin-reminders': { title: 'Avisos', accent: 'de clase' },
+  'admin-drift': { title: 'Se están alejando', accent: 'alumnas para recuperar' },
   'admin-instructors': { title: 'Profesores', accent: 'y especialidades' },
   'admin-staff': { title: 'Equipo', accent: '' },
   'admin-memberships': { title: 'Abonos', accent: '' },

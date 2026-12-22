@@ -46,6 +46,7 @@ import holidays as holiday_rules
 import instructors as instructor_rules
 import intake as intake_rules
 import morning as morning_rules
+import drift as drift_rules
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
@@ -684,6 +685,20 @@ class MemberIntake(db.Model):
         return {'goal': self.goal, 'conditions': list(self.conditions or []), 'experience': self.experience,
                 'age_range': self.age_range, 'preferred_times': list(self.preferred_times or []),
                 'notes': self.notes or ''}
+
+
+class MemberFollowup(db.Model):
+    """El estudio contactó a una alumna que se estaba alejando (WhatsApp, llamada o en persona).
+    Sirve para no escribirle dos veces y para contar cuántas volvieron después del mensaje."""
+    __tablename__ = 'member_followups'
+    id = db.Column(db.Integer, primary_key=True)
+    gym_settings_id = db.Column(db.Integer, db.ForeignKey('gym_settings.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    kind = db.Column(db.String(20), nullable=False, default='drift')
+    channel = db.Column(db.String(20), nullable=False, default='whatsapp')
+    note = db.Column(db.String(300))
+    created_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
 class StudioHoliday(db.Model):
@@ -1756,7 +1771,113 @@ def build_morning_summary(user, gym, now):
         'unmarked_yesterday': len(with_bookings - marked),
         'holidays': holidays,
     }
+    drifting = collect_drifting(user, gym, now)
+    data['drifting'] = {'pending': sum(1 for i in drifting['items'] if not i['contacted']), 'back': drifting['back']}
     return morning_rules.build_summary(data, today)
+
+
+FOLLOWUP_CHANNELS = {'whatsapp': 'WhatsApp', 'llamada': 'Llamada', 'en_persona': 'En persona', 'otro': 'Otro'}
+FOLLOWUP_BACK_DAYS = 30
+
+
+def collect_drifting(user, gym, now):
+    """Alumnas que se están alejando (reglas en drift.py) y cuántas volvieron tras el mensaje del estudio."""
+    today = now.date()
+    clients = User.query.filter(User.gym_settings_id == gym.id, User.role == 'cliente')
+    limit = staff_branch_id(user, gym)
+    if limit:
+        clients = clients.filter(db.or_(User.branch_id == limit, User.branch_id.is_(None)))
+    members = {m.id: m for m in clients}
+    if not members:
+        return {'items': [], 'back': 0, 'tracking_start': None}
+    ids = list(members)
+    by_email = {m.email.strip().lower(): m.id for m in members.values() if m.email}
+    cutoff = datetime.combine(drift_rules.recent_cutoff(today), datetime.min.time())
+
+    visits = {i: [] for i in ids}
+    last_ever, total, upcoming, booked_at = {}, {}, set(), {}
+
+    def add(uid, status, attended, created_at, starts_at):
+        booked_at.setdefault(uid, []).append(created_at)
+        if starts_at > now:
+            upcoming.add(uid)
+            return
+        if status != 'confirmed':
+            return
+        if starts_at >= cutoff:
+            visits[uid].append({'at': starts_at, 'attended': attended})
+        if attended is not False:
+            total[uid] = total.get(uid, 0) + 1
+            if uid not in last_ever or starts_at.date() > last_ever[uid]:
+                last_ever[uid] = starts_at.date()
+
+    for uid, status, attended, created_at, starts_at in db.session.query(
+            ClassBooking.user_id, ClassBooking.status, ClassBooking.attended, ClassBooking.created_at,
+            ClassSession.starts_at).join(ClassSession, ClassSession.id == ClassBooking.session_id).filter(
+            ClassBooking.user_id.in_(ids), ClassBooking.status.in_(('confirmed', 'waitlist')),
+            ClassSession.is_active.is_(True)):
+        add(uid, status, attended, created_at, starts_at)
+    if by_email:
+        for email, status, attended, created_at, starts_at in db.session.query(
+                PublicClassBooking.client_email, PublicClassBooking.status, PublicClassBooking.attended,
+                PublicClassBooking.created_at, ClassSession.starts_at).join(
+                ClassSession, ClassSession.id == PublicClassBooking.session_id).filter(
+                ClassSession.gym_settings_id == gym.id, ClassSession.is_active.is_(True),
+                db.func.lower(PublicClassBooking.client_email).in_(list(by_email)),
+                PublicClassBooking.status.in_(('confirmed', 'waitlist'))):
+            uid = by_email.get(str(email or '').strip().lower())
+            if uid:
+                add(uid, status, attended, created_at, starts_at)
+
+    # Desde cuándo el estudio reserva con la app: las importadas sin historia cuentan desde ahí.
+    starts = [db.session.query(db.func.min(ClassSession.starts_at)).join(
+        model, model.session_id == ClassSession.id).filter(ClassSession.gym_settings_id == gym.id).scalar()
+        for model in (ClassBooking, PublicClassBooking)]
+    starts = [x for x in starts if x]
+    tracking_start = min(starts).date() if starts else None
+
+    renewed = {r[0] for r in db.session.query(MembershipContract.user_id).filter(
+        MembershipContract.user_id.in_(ids), MembershipContract.status == 'upcoming')}
+    followups = MemberFollowup.query.filter(MemberFollowup.gym_settings_id == gym.id,
+                                            MemberFollowup.user_id.in_(ids)).order_by(MemberFollowup.created_at.desc()).all()
+    last_followup = {}
+    for row in followups:
+        last_followup.setdefault(row.user_id, row)
+    authors = {u.id: u.name for u in User.query.filter(User.id.in_({f.created_by for f in last_followup.values() if f.created_by} or {0}))}
+    since = datetime.utcnow() - timedelta(days=FOLLOWUP_BACK_DAYS)
+    back = {f.user_id for f in followups if f.created_at >= since
+            and drift_rules.came_back(f.created_at, booked_at.get(f.user_id, []))}
+    branch_names = {b.id: b.name for b in Branch.query.filter_by(gym_settings_id=gym.id)}
+
+    items = []
+    for uid, m in members.items():
+        follow = last_followup.get(uid)
+        near_end = m.plan_end_date and 0 <= (m.plan_end_date - today).days <= drift_rules.UNUSED_DAYS
+        result = drift_rules.assess({
+            'visits': visits[uid], 'last_ever': last_ever.get(uid), 'total_came': total.get(uid, 0),
+            'has_upcoming': uid in upcoming, 'plan_status': m.plan_status, 'plan_end_date': m.plan_end_date,
+            'renewed': uid in renewed, 'membership_start': m.membership_start,
+            'credits_left': m.class_credits, 'unlimited': bool(near_end and user_has_unlimited_classes(m, today)),
+            'last_contact': follow.created_at.date() if follow else None,
+        }, today, tracking_start)
+        if not result:
+            continue
+        items.append({
+            'id': m.id, 'name': m.name, 'last_name': m.last_name, 'short_name': _short_name(m.name, m.last_name),
+            'phone': m.phone, 'whatsapp': whatsapp_number(m.phone),
+            'branch_name': branch_names.get(m.branch_id), 'plan': m.plan,
+            'plan_end_date': m.plan_end_date.isoformat() if m.plan_end_date else None,
+            'level': result['level'], 'score': result['score'], 'reasons': result['reasons'],
+            'days_away': result['days_away'],
+            'last_visit': result['last_visit'].isoformat() if result['last_visit'] else None,
+            'slot': result['slot'], 'contacted': result['contacted'],
+            'last_contact': {'at': follow.created_at.isoformat() + 'Z', 'channel': follow.channel,
+                             'channel_label': FOLLOWUP_CHANNELS.get(follow.channel, follow.channel),
+                             'note': follow.note, 'by': authors.get(follow.created_by)} if follow else None,
+            'message': drift_rules.message(m.name, gym.gym_name, result, m.plan_end_date),
+        })
+    items.sort(key=drift_rules.sort_key)
+    return {'items': items, 'back': len(back), 'tracking_start': tracking_start.isoformat() if tracking_start else None}
 
 
 def send_morning_summaries(now=None):
@@ -5229,6 +5350,60 @@ def list_expiring_members():
             'reminder': reminder_payload(m),
         } for m in members],
     })
+
+
+@app.route('/api/v1/admin/drifting-members', methods=['GET'])
+@jwt_required()
+def list_drifting_members():
+    """Alumnas que se están alejando, con el motivo y un mensaje de WhatsApp listo para mandar."""
+    admin_user, forbidden = require_admin_or_403(allow_staff=True)
+    if forbidden:
+        return forbidden
+    gym_settings = get_gym_settings_for_user(admin_user)
+    result = collect_drifting(admin_user, gym_settings, local_now())
+    result['channels'] = [{'key': k, 'label': v} for k, v in FOLLOWUP_CHANNELS.items()]
+    return jsonify(result)
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/followups', methods=['POST'])
+@jwt_required()
+def create_member_followup(member_id):
+    """Anota que el estudio contactó a la alumna (así no le escriben dos veces)."""
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    channel = str(data.get('channel') or 'whatsapp').strip()
+    if channel not in FOLLOWUP_CHANNELS:
+        return build_error_response('Elegí cómo la contactaste', 400, 'validation_error')
+    note = ' '.join(str(data.get('note') or '').split())
+    if len(note) > 300:
+        return build_error_response('La nota puede tener hasta 300 letras', 400, 'validation_error')
+    row = MemberFollowup(gym_settings_id=member.gym_settings_id, user_id=member.id, kind='drift',
+                         channel=channel, note=note or None, created_by=admin_user.id)
+    db.session.add(row)
+    db.session.flush()
+    create_audit_log('member_followup_created', 'member_followup', row.id, admin_user.id,
+                     json.dumps({'member_id': member.id, 'channel': channel}))
+    db.session.commit()
+    return jsonify({'success': True, 'id': row.id, 'created_at': row.created_at.isoformat() + 'Z'}), 201
+
+
+@app.route('/api/v1/admin/members/<int:member_id>/followups/<int:followup_id>', methods=['DELETE'])
+@jwt_required()
+def delete_member_followup(member_id, followup_id):
+    """Deshace un contacto anotado por error."""
+    admin_user, member, error = _get_member_for_admin(member_id)
+    if error:
+        return error
+    row = MemberFollowup.query.filter_by(id=followup_id, user_id=member.id, gym_settings_id=member.gym_settings_id).first()
+    if not row:
+        return build_error_response('Contacto no encontrado', 404, 'not_found')
+    db.session.delete(row)
+    create_audit_log('member_followup_deleted', 'member_followup', followup_id, admin_user.id,
+                     json.dumps({'member_id': member.id}))
+    db.session.commit()
+    return jsonify({'success': True})
 
 
 @app.route('/api/v1/admin/members/<int:member_id>/freeze', methods=['POST'])

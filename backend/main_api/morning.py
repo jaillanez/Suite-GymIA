@@ -44,7 +44,7 @@ def build_summary(data, today: date) -> dict:
 
     data: sessions [{time, capacity, booked, waitlist, started}], health [{name, time, conditions, careful}],
     first_timers [{name, time}], birthdays [nombres], expiring [{name, days_left}], unmarked_yesterday (int),
-    holidays [{date, name, suspended}], user_name.
+    holidays [{date, name, suspended}], drifting {pending, back}, user_name.
     Devuelve {title, headline, items: [{icon, text, page, tone}], push}.
     """
     sessions = data.get('sessions') or []
@@ -100,6 +100,15 @@ def build_summary(data, today: date) -> dict:
         items.append({'icon': '⏳', 'text': _end(f'{lead} en los próximos {EXPIRING_DAYS} días: {_names(expiring)}'),
                       'page': 'admin-users', 'tone': 'warn'})
 
+    drifting = data.get('drifting') or {}
+    pending = int(drifting.get('pending') or 0)
+    if pending:
+        back = int(drifting.get('back') or 0)
+        text = f'{_plural(pending, "alumna se está alejando", "alumnas se están alejando")}. Un mensaje a tiempo ayuda a que vuelva{"n" if pending > 1 else ""}.'
+        if back:
+            text += f' Este mes {"volvió" if back == 1 else "volvieron"} {back} después de tu mensaje.'
+        items.append({'icon': '🌱', 'text': text, 'page': 'admin-drift', 'tone': 'warn'})
+
     unmarked = int(data.get('unmarked_yesterday') or 0)
     if unmarked:
         items.append({'icon': '✅', 'text': f'Ayer {"quedó" if unmarked == 1 else "quedaron"} '
@@ -117,12 +126,12 @@ def build_summary(data, today: date) -> dict:
         'title': f'☀️ Buen día{", " + first_name if first_name else ""}',
         'headline': headline,
         'items': items,
-        'push': push_text(len(sessions), booked, len(first), len(birthdays), len(expiring), len(health)),
+        'push': push_text(len(sessions), booked, len(first), len(birthdays), len(expiring), len(health), pending),
         'worth_sending': bool(sessions or items),
     }
 
 
-def push_text(classes, booked, first, birthdays, expiring, health) -> str:
+def push_text(classes, booked, first, birthdays, expiring, health, drifting=0) -> str:
     """«12 clases · 58 reservas. 2 primeras clases, 1 cumple y 3 abonos por vencer.» Sin nombres."""
     if not classes:
         lead = 'Hoy no hay clases.'
@@ -133,6 +142,7 @@ def push_text(classes, booked, first, birthdays, expiring, health) -> str:
         health and _plural(health, 'alumna para tener en cuenta', 'alumnas para tener en cuenta'),
         birthdays and _plural(birthdays, 'cumple', 'cumples'),
         expiring and _plural(expiring, 'abono por vencer', 'abonos por vencer'),
+        drifting and _plural(drifting, 'alumna para recuperar', 'alumnas para recuperar'),
     ) if x]
     if not extras:
         return lead

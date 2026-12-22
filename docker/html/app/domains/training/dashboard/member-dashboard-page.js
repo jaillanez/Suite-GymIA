@@ -10,6 +10,7 @@ import { createAssistantChatHandlers } from '../../admin/management/assistant-ch
 import { createOverviewHandlers } from '../../admin/management/overview-page.js';
 import { createRemindersHandlers } from '../../admin/management/reminders.js';
 import { createInstructorsHandlers } from '../../admin/management/instructors.js';
+import { createDriftHandlers } from '../../admin/management/drift.js';
 import { createStaffHandlers } from '../../admin/management/staff.js';
 import { createMembershipTypesHandlers } from '../../admin/management/membership-types.js';
 import { createTrainingSectionHandlers } from '../member/training-sections.js';
@@ -43,6 +44,7 @@ export function initMemberDashboardPage({ eventBus }) {
     const { loadAdminDashboard } = createOverviewHandlers({ apiCall, navigate: navigateTo });
     const { loadAdminReminders } = createRemindersHandlers({ apiCall });
     const { loadAdminInstructors } = createInstructorsHandlers({ apiCall });
+    const { loadAdminDrift } = createDriftHandlers({ apiCall });
     const { loadAdminStaff } = createStaffHandlers({ apiCall });
     const { loadMembershipTypes } = createMembershipTypesHandlers({ apiCall });
 
@@ -94,6 +96,7 @@ export function initMemberDashboardPage({ eventBus }) {
         loadAdminAssistant,
         loadAdminReminders,
         loadAdminInstructors,
+        loadAdminDrift,
         loadAdminStaff,
         loadMembershipTypes,
         loadAdminInvoices,
@@ -121,8 +124,8 @@ export function initMemberDashboardPage({ eventBus }) {
         const params = new URLSearchParams(window.location.search);
         const requestedPage = params.get('page');
         const allowedPagesByRole = {
-            recepcion: new Set(['admin-bookings', 'admin-users', 'admin-cash', 'admin-assistant', 'admin-reminders', 'admin-instructors']),
-            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-assistant', 'admin-reminders', 'admin-instructors', 'admin-staff', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
+            recepcion: new Set(['admin-bookings', 'admin-users', 'admin-cash', 'admin-assistant', 'admin-reminders', 'admin-drift', 'admin-instructors']),
+            admin: new Set(['admin-dashboard', 'admin-users', 'admin-bookings', 'admin-cash', 'admin-assistant', 'admin-reminders', 'admin-drift', 'admin-instructors', 'admin-staff', 'admin-memberships', 'admin-invoices', 'admin-schedules', 'admin-gym-config', 'gymia']),
             cliente: new Set(['dashboard', 'gymia', 'turnos', 'perfil', 'rutinas', 'progreso', 'facturacion', 'acceso']),
         };
         const allowedPages = allowedPagesByRole[role] || allowedPagesByRole.cliente;

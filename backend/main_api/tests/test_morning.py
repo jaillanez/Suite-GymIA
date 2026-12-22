@@ -65,6 +65,15 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual([i['text'] for i in result['items']],
                          ['Hoy cumple Ana P. ¡Saludala!', '1 abono vence en los próximos 3 días: Sol M.'])
 
+    def test_drifting_line_and_push(self):
+        result = morning.build_summary({'sessions': [s('08:00', 3)], 'drifting': {'pending': 3, 'back': 1}}, TODAY)
+        self.assertEqual(result['items'][-1]['text'], '3 alumnas se están alejando. Un mensaje a tiempo ayuda a que vuelvan. '
+                                                      'Este mes volvió 1 después de tu mensaje.')
+        self.assertEqual(result['items'][-1]['page'], 'admin-drift')
+        self.assertEqual(result['push'], '1 clase · 3 reservas. 3 alumnas para recuperar.')
+        one = morning.build_summary({'drifting': {'pending': 1, 'back': 0}}, TODAY)
+        self.assertEqual(one['items'][0]['text'], '1 alumna se está alejando. Un mensaje a tiempo ayuda a que vuelva.')
+
     def test_many_names_are_cut(self):
         self.assertEqual(morning._names(['A', 'B', 'C', 'D', 'E', 'F']), 'A, B, C, D y 2 más')
         self.assertEqual(morning._names(['A', 'B']), 'A y B')
